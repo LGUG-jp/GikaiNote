@@ -49,14 +49,20 @@ function progress(array $p, array &$c): array
         $c["nd"];
     return saveCase($c, $real ? "進捗を記録" : "状況を確認（変化なし）", $text, $real, false, $when);
 }
+function requireReceiver(int $did): void
+{
+    valid(hasReceiver($did), "依頼先に有効な担当者・管理職がいません。管理者に利用者の登録を依頼してください。");
+}
 function requestWork(array $p, array &$c): array
 {
     global $u;
     $did = idOf($p, "dept");
     valid($did !== $c["did"] && $c["dest"] !== $did, "依頼先を確認してください。");
+    $department = dept($did);
+    requireReceiver($did);
     $t = [
         "did" => $did,
-        "dept" => dept($did),
+        "dept" => $department,
         "job" => note($p, "job"),
         "due" => dt($p, "due", true, 1),
         "state" => "未引受",
@@ -108,6 +114,7 @@ function taskStep(array $p, array &$c): array
         $t["reason"] = $msg;
     }
     if ($a === "again") {
+        requireReceiver($t["did"]);
         $t["job"] = note($p, "job");
         $t["uid"] = 0;
         $t["person"] = "";
@@ -219,7 +226,7 @@ function transferDept(string $op, array $p, array &$c): array
         valid(!$c["dest"] && $dest !== $c["did"]);
         valid(!outstanding($c), "進行中の他課依頼を確認または取消してから所管替えしてください。");
         valid(
-            (bool) one("SELECT id FROM users WHERE dept=? AND role=? AND active=1", [$dest, LEAD]),
+            hasLead($dest),
             "引受先の管理職が登録されていません。",
         );
         $c["dest"] = $dest;

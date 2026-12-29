@@ -210,19 +210,31 @@ function updateForm(c) {
   sync();
 }
 const others = () => pairs(meta.departments.filter((d) => d.id !== who.did));
+const receiverMissing = (id) => meta.departments.find((d) => d.id === +id)?.canReceive === false;
+const receiverHelp = '依頼先に有効な担当者・管理職がいません。管理者に利用者の登録を依頼してください。';
 function requestForm(c) {
   if (!others().length)
     return modal('依頼先の登録が必要です', tip('管理者に依頼先の課の登録を依頼してください。'));
   modal(
     '他課に依頼',
     sub(c.title) +
-      select('dept', '依頼先', others(), '', true) +
+      select('dept', '依頼先', others().map(([id, name]) => [id, name + (receiverMissing(id) ? '（受け手未登録）' : '')]), '', true) +
+      '<div id="receiverHelp" class="msg" role="status" hidden></div>' +
       area('job', '依頼内容', '', true, '何を確認してほしいですか？') +
       dateIn('due', '回答期限', add(today, 7)) +
       tip('依頼先の「依頼・回答」に表示されます。主担当課の次回確認日は変わりません。'),
     '依頼を登録',
     (o) => save('request', { ...ref(c), ...o }, '依頼を登録しました', { tab: 'tasks' }),
   );
+  function updateReceiver() {
+    const missing = receiverMissing(formEl('dept').value);
+    $('#receiverHelp').hidden = !missing;
+    $('#receiverHelp').textContent = missing ? receiverHelp : '';
+    formEl('dept').setAttribute('aria-describedby', 'receiverHelp');
+    if ($('#err').textContent === receiverHelp) $('#err').textContent = '';
+  }
+  formEl('dept').onchange = updateReceiver;
+  updateReceiver();
 }
 function taskForm(v) {
   const [id, index, a] = v.split('|'),
@@ -247,7 +259,7 @@ function taskForm(v) {
           ? block('回答内容', t.reply)
           : area('msg', a === 'reply' ? '回答内容' : '理由', '', true)) +
       (['again', 'due'].includes(a) ? dateIn('due', '新しい回答期限', add(today, 7)) : '') +
-      (a === 'again' ? area('job', '依頼内容', t.job, true) : ''),
+      (a === 'again' ? area('job', '依頼内容', t.job, true) + (receiverMissing(t.did) ? tip(receiverHelp) : '') : ''),
     title,
     (o) => save('task', { ...ref(c), index, step: a, ...o }, '依頼を更新しました'),
   );

@@ -53,7 +53,12 @@ function managePage() {
    <div class="row wrap" style="margin-top:20px">${setupButton('party', '会派を追加')}${btn('logout', 'ログアウト', 'back', 'outline')}</div>`;
   }
   function org() {
-    return `<div class="between wrap"><h2>利用者 ${count(users.length)}</h2>${setupButton('user', '利用者を追加')}</div>
+    const missingReceivers = d.filter((x) => !x.canReceive).length;
+    const missingManagers = d.filter((x) => !x.hasManager).length;
+    return `${missingReceivers || missingManagers
+      ? tip('設定不足：受け手未登録 ' + missingReceivers + '課、管理職不在 ' + missingManagers + '課。下の所属課一覧で確認してください。')
+      : ''}
+ <div class="between wrap"><h2>利用者 ${count(users.length)}</h2>${setupButton('user', '利用者を追加')}</div>
  ${table(
    ['ID', '氏名', '所属', '権限', '状況', ''],
    users.map((x) => [
@@ -65,7 +70,13 @@ function managePage() {
      x.id === who.id ? '本人' : setupButton('user', '編集', x),
    ]),
  )}
- <div class="dividerH"></div><div class="between"><h2>所属課 ${count(d.length)}</h2>${setupButton('department', '課を追加')}</div><div class="row wrap">${d.map((x) => tag(x.name)).join('')}</div>`;
+ <div class="dividerH"></div><div class="between"><h2>所属課 ${count(d.length)}</h2>${setupButton('department', '課を追加')}</div>
+ ${sub('有効な担当者・管理職がいない課には依頼できません。管理職が不在の課では登録確認や終結、所管替えを処理できません。')}
+ ${table(['課名', '依頼を受ける職員', '管理職'], d.map((x) => [
+     esc(x.name),
+     x.canReceive ? tag('登録あり', 'mint') : tag('受け手未登録', 'rose'),
+     x.hasManager ? tag('登録あり', 'mint') : tag('管理職不在', 'gold'),
+   ]))}`;
   }
   function sessions() {
     return `<div class="between wrap"><h2>会期 ${count(meta.terms.length)}</h2>${setupButton('term', '会期を追加')}</div>
@@ -181,7 +192,8 @@ function setup(v) {
         wrapPart('officeBox', select('dept', '所属課', pairs(meta.departments), obj?.dept, true)) +
         wrapPart('scopeBox', pickDepts(obj ? JSON.parse(obj.scope) : [])) +
         (obj
-          ? check('active', '利用を許可する', obj.active) + check('reset', '初回パスワードを再発行する')
+          ? check('active', '利用を許可する', obj.active) + check('reset', '初回パスワードを再発行する') +
+            '<div id="readinessWarning" class="msg" role="status" hidden></div>'
           : tip('保存後に初回パスワードを一度だけ表示します。'));
       break;
     case 'department':
@@ -229,6 +241,7 @@ function setup(v) {
       modal(
         '初回パスワード',
         tip('この画面を閉じる前に控え、ご本人に安全な方法でお渡しください。') +
+          (r.warning ? tip(r.warning) : '') +
           block('ログインID', o.login || obj.login) +
           `<div class="pw">${esc(r.password)}</div>`,
         '控えました',
@@ -236,7 +249,7 @@ function setup(v) {
       );
     } else {
       closeModal();
-      toast('設定を保存しました');
+      toast(r.warning || '設定を保存しました');
     }
     await loadView();
   });
@@ -245,8 +258,25 @@ function setup(v) {
       const role = formEl('role').value;
       showPart('officeBox', ['担当者', '管理職'].includes(role));
       showPart('scopeBox', role === '取りまとめ');
+      if (obj) {
+        const stays = formEl('active').checked && ['担当者', '管理職'].includes(role) &&
+          +formEl('dept').value === obj.dept;
+        const peers = meta.users.filter((u) => u.id !== obj.id && u.dept === obj.dept && u.active);
+        const messages = [];
+        if (obj.active && obj.role === '管理職' && !(stays && role === '管理職') &&
+            !peers.some((u) => u.role === '管理職')) {
+          messages.push(department(obj.dept) + 'の最後の管理職です。未処理案件の終結、会期の登録確認、所管替えに後任の管理職が必要です。先に後任を登録することをお勧めします。');
+        }
+        if (obj.active && ['担当者', '管理職'].includes(obj.role) && !stays &&
+            !peers.some((u) => ['担当者', '管理職'].includes(u.role))) {
+          messages.push(department(obj.dept) + 'には依頼を受ける職員がいなくなります。利用者を登録してください。');
+        }
+        const warning = $('#readinessWarning');
+        warning.hidden = !messages.length;
+        warning.textContent = messages.join(' ');
+      }
     }
-    formEl('role').onchange = update;
+    dlg.querySelector('form').onchange = update;
     update();
   }
 }
