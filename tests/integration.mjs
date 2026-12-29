@@ -471,6 +471,52 @@ async function scenarios() {
   const maxExpired = await longTab('session');
   assert.equal(maxExpired.signedIn, false);
   assert.equal(maxExpired.remaining, 0);
+  // #14: 新設課は準備できるが、受け手なしの依頼と再依頼は成立しない。
+  const readinessCase = await host('create', { title: '担当設定の検証', meet, m: 0 });
+  const fresh = (await admin('department', { name: '新設課' })).id;
+  const readDept = async (api) => (await api('boot')).departments.find((r) => r.id === fresh);
+  assert.equal((await readDept(host)).canReceive, false);
+  assert.equal((await readDept(admin)).hasManager, false);
+  assert.equal((await readDept(host)).hasManager, undefined);
+  assert.equal((await readDept(arranger)).canReceive, undefined);
+  const rejected = await host('request', { ...ref(readinessCase), dept: fresh, job: '受け手なし', due: next }, 422);
+  assert.match(rejected.error, /利用者.*登録/);
+  assert.equal((await detail(host, readinessCase.id)).version, readinessCase.version);
+  const freshStaff = await createUser('freshstaff', '担当者', fresh);
+  assert.equal((await readDept(host)).canReceive, true);
+  assert.equal((await readDept(admin)).hasManager, false);
+  const freshLead = await createUser('freshlead', '管理職', fresh);
+  assert.equal((await readDept(admin)).hasManager, true);
+  const successor = await createUser('successor', '管理職', fresh);
+  const secondLead = (await admin('admin')).users.find((x) => x.login === 'successor');
+  const allowed = await admin('user', { ...secondLead, active: false });
+  assert.equal(allowed.warning, undefined);
+  await successor('boot', {}, 401);
+  const pendingTransfer = await host('offer', { ...ref(readinessCase), dest: fresh, why: '設定点検' });
+  const lead = (await admin('admin')).users.find((x) => x.id === staff.freshlead);
+  const resigned = await admin('user', { ...lead, role: '担当者', active: true });
+  assert.match(resigned.warning, /後任の管理職/);
+  assert.equal((await readDept(admin)).hasManager, false);
+  assert.equal((await readDept(host)).canReceive, true);
+  await freshLead('boot', {}, 401);
+  const withdraw = await host('decline', { ...pendingTransfer, why: '設定点検終了' });
+  const sent = await host('request', { ...withdraw, dept: fresh, job: '担当者のみでも受引可能', due: next });
+  const returned = await freshStaff('task', { ...sent, index: 0, step: 'return', msg: '依頼を再確認' });
+  for (const login of ['freshstaff', 'freshlead']) {
+    const rec = (await admin('admin')).users.find((x) => x.login === login);
+    await admin('user', { ...rec, active: false });
+  }
+  assert.equal((await readDept(host)).canReceive, false);
+  const emergency = await createUser('emergency', '管理職', fresh);
+  const emergencyRec = (await admin('admin')).users.find((x) => x.login === 'emergency');
+  const stopped = await admin('user', { ...emergencyRec, active: false });
+  assert.match(stopped.warning, /後任の管理職/);
+  assert.match(stopped.warning, /依頼を受ける職員/);
+  await emergency('boot', {}, 401);
+  await host('task', { ...returned, index: 0, step: 'again', job: '再確認', msg: '再依頼', due: next }, 422);
+  await host('task', { ...returned, index: 0, step: 'cancel', msg: '受け手なし' });
+  await host('cancel', { ...ref(await detail(host, readinessCase.id)), target: '', reason: '設定試験終了' });
+
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');

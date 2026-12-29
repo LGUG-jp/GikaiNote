@@ -112,11 +112,11 @@ const numbered = (arr) => arr.map((v, i) => [i, v]);
 const formEl = (n) => dlg.querySelector('[name="' + n + '"]');
 const sub = (s) => `<p class="sub">${esc(s)}</p>`;
 const tip = (s) => `<div class="msg">${esc(s)}</div>`;
-function toast(txt) {
+function toast(txt, duration = 3500) {
   clearTimeout(timer);
   $('#toast').textContent = txt;
   $('#toast').hidden = false;
-  timer = setTimeout(() => ($('#toast').hidden = true), 3500);
+  timer = setTimeout(() => ($('#toast').hidden = true), duration);
 }
 function hidePopup() {
   $('#popup').hidden = true;

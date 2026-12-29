@@ -2068,13 +2068,47 @@ details[open] summary {
     overflow: auto;
   }
   .metrics {
+    gap: 8px;
+  }
+  .metric {
+    min-height: 54px;
+    padding: 8px 12px;
+    border-radius: 14px;
+  }
+  .metric .art {
     display: none;
+  }
+  .metric .num {
+    font-size: 1.45rem;
+    margin: 0 2px 0 0;
+  }
+  .metric .unit {
+    margin-left: 3px;
+  }
+  .split {
+    min-height: 270px;
   }
   .panelTop {
     min-height: 48px;
   }
   .pageTop {
     min-height: 33px;
+  }
+}
+@media (max-height: 660px) and (min-width: 761px) {
+  .metric > span {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    width: 100%;
+  }
+  .metric label {
+    margin-right: auto;
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .metric .unit {
+    white-space: nowrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -130,10 +130,34 @@ function changePassword(array $p): array
     $_SESSION["csrf"] = bin2hex(random_bytes(24));
     return userInfo();
 }
+// 依頼の受け手は有効な担当者・管理職のみ。新設課や初回変更待ちの登録は許可する。
+function hasReceiver(int $did): bool
+{
+    return (bool) one("SELECT id FROM users WHERE dept=? AND active=1 AND role IN (?,?)", [$did, STAFF, LEAD]);
+}
+function hasLead(int $did): bool
+{
+    return (bool) one("SELECT id FROM users WHERE dept=? AND active=1 AND role=?", [$did, LEAD]);
+}
 function directory(): array
 {
     global $u;
     $d = rows("SELECT * FROM departments ORDER BY id");
+    // 業務本文・件数も、他課の利用者名も追加公開しない。
+    if (worker() || $u["role"] === ADMIN) {
+        $staffing = array_column(rows(
+            "SELECT dept,COUNT(*) AS receivers,SUM(role=?) AS managers FROM users WHERE active=1 AND role IN (?,?) GROUP BY dept",
+            [LEAD, STAFF, LEAD],
+        ), null, "dept");
+        foreach ($d as &$department) {
+            $info = $staffing[$department["id"]] ?? [];
+            $department["canReceive"] = !empty($info["receivers"]);
+            if ($u["role"] === ADMIN) {
+                $department["hasManager"] = !empty($info["managers"]);
+            }
+        }
+        unset($department);
+    }
     $a = [
         "catalog" => val("SELECT version FROM catalog"),
         "departments" => $d,
@@ -262,6 +286,9 @@ function configure(string $op, array $p): array
                     "未完了の担当があります。管理職の「引き継ぎ」で先に担当を変更してください。",
                 );
             }
+            // 最後の管理職を外す変更は案内するが、停止・異動を新たに禁止しない。
+            $wasLead = $old["active"] && $old["role"] === LEAD;
+            $wasReceiver = $old["active"] && in_array($old["role"], [STAFF, LEAD], true);
             sql("UPDATE users SET name=?,role=?,dept=?,scope=?,active=?,version=version+1 WHERE id=?", [
                 $name,
                 $role,
@@ -270,6 +297,17 @@ function configure(string $op, array $p): array
                 $active,
                 $id,
             ]);
+            $result = compact("id");
+            $warnings = [];
+            if ($wasLead && !hasLead($old["dept"])) {
+                $warnings[] = dept($old["dept"]) . "の管理職が不在です。登録確認・終結・所管替え等のため、後任の管理職を登録してください。";
+            }
+            if ($wasReceiver && !hasReceiver($old["dept"])) {
+                $warnings[] = dept($old["dept"]) . "には依頼を受ける職員がいません。利用者を登録してください。";
+            }
+            if ($warnings) {
+                $result["warning"] = implode(" ", $warnings);
+            }
             if (!empty($p["reset"])) {
                 $pw = newPassword();
                 sql("UPDATE users SET hash=?,must_change=1 WHERE id=?", [
@@ -277,9 +315,9 @@ function configure(string $op, array $p): array
                     $id,
                 ]);
                 sql("DELETE FROM attempts WHERE subject=?", [hash("sha256", "id" . strtolower($old["login"]))]);
-                return ["id" => $id, "password" => $pw];
+                return $result + ["password" => $pw];
             }
-            return compact("id");
+            return $result;
     }
     fail("未対応の設定です。");
 }
