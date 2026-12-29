@@ -323,6 +323,97 @@ async function scenarios() {
   assert.match(run(main, 'bin/reconcile-checks.php', '--apply'), /0件/);
   assert.deepEqual(counts(await checksFor(outside)), [[other, 1, '未確認']]);
   assert.deepEqual(counts(await checksFor(finance)), [[fin, 1, '登録済']]);
+  // 一覧・ブックマークでは自課への依頼と共有情報だけを対象にする (#4)。
+  const tenDays = new Date(Date.parse(today) + 86400000 * 10).toISOString().slice(0, 10);
+  const searchMember = (await admin('member', { name: '架空議員B', party })).id;
+  let searchCase = await host('create', { title: '一覧回帰専用案件', meet, m, nd: tenDays });
+  searchCase = await host('speech', { ...searchCase, index: 0, meet, m, party: 1,
+    kind: '質問', q: '発言Aのみ', a: '実答弁Aのみ', explain: '不要', why: '限定理由甲',
+    source: '保管限定甲', minutes: '会議録限定甲', draftText: '答弁案限定甲',
+    promises: [{type: '調査', fulfilled: true, proof: '履行根拠甲', doneOn: today}] });
+  searchCase = await host('speech', { ...searchCase, meet: committee, m: searchMember, party,
+    kind: '質問', q: '発言Bのみ', a: '実答弁Bのみ', explain: '説明済', recipient: '架空議員B',
+    exDate: today, exNote: '説明要旨乙' });
+  searchCase = await host('update', { ...searchCase, type: '進捗あり', status: '対応中', note: '回帰テスト',
+    nd: tenDays, next: '確認する', memo: '案件限定丙' });
+  searchCase = await host('request', { ...searchCase, dept: fin, job: '自課への依頼', due: next });
+  searchCase = await host('request', { ...searchCase, dept: other, job: '他課限定依頼', due: today });
+  await finance('star', { ...searchCase, on: true });
+  const query = async (api, opts = {}) => api('view', { page: 'cases', q: '一覧回帰専用案件', ...opts });
+  for (const page of ['cases', 'saved']) {
+    for (const cat of ['all', 'open', 'waiting', 'soon']) {
+      assert.equal((await query(finance, { page, cat })).total, 1, page + ':' + cat);
+    }
+    assert.equal((await query(finance, { page, cat: 'late' })).total, 0);
+  }
+  assert.equal((await query(finance, {page: 'home', cat: 'open'})).total, 0);
+  // 期限超過を再現するため架空DBの検索列・本文を同時に更新する。
+  run(main, '-r', `require "app/core.php"; $db = dbOpen();
+    sql("UPDATE requests SET due=? WHERE cid=? AND seq=1", [$argv[1], (int)$argv[2]]);
+    sql("UPDATE cases SET body=json_set(body, '$.tasks[1].due', ?), late_at=?,near=? WHERE id=?", [$argv[1],$argv[1],$argv[1], (int)$argv[2]]);
+    sql("UPDATE deadlines SET due=? WHERE cid=? AND due=?",[ $argv[1], (int)$argv[2], $argv[3]]);`, prev, String(searchCase.id), today);
+  assert.equal((await query(host, {cat:'late'})).total, 1);
+  assert.equal((await query(arranger, {cat:'late'})).total, 1);
+  assert.equal((await query(finance,{cat:'late'})).total, 0);
+  assert.equal((await query(outside,{cat:'late'})).total, 1);
+  let taken = await finance('task', { ...searchCase, index: 0, step: 'take' });
+  let answered = await finance('task', { ...taken, index: 0, step: 'reply', msg: '回答済み' });
+  assert.equal((await query(finance, {cat:'waiting'})).total, 0);
+  assert.equal((await query(finance, {cat:'soon'})).total, 0);
+  assert.equal((await query(finance, {cat:'arrived'})).total, 1);
+  assert.equal((await query(finance, {page:'saved', cat:'waiting'})).savedCount, 1);
+  assert.equal((await query(host, {cat:'waiting'})).total, 1);
+  assert.equal((await query(outside, {cat:'waiting'})).total, 1);
+  assert.equal((await query(finance, {filters:{co:other}})).total, 0);
+  assert.equal((await query(finance, {q:'他課限定依頼'})).total, 0);
+  // 同じ発言の各条件を照合する。既存の案件本文を直接利用できること (#8)。
+  for (const q of ['答弁案限定甲','保管限定甲','会議録限定甲','限定理由甲','履行根拠甲','実答弁Aのみ','答弁案限定甲 履行根拠甲']) {
+    assert.equal((await query(host, {q,filters:{member:m,party:1,meet:'一般質問'}})).total, 1, q);
+    assert.equal((await query(host, {q,filters:{member:searchMember}})).total, 0, q);
+    assert.equal((await query(host, {q,filters:{party}})).total, 0, q);
+    assert.equal((await query(host, {q,filters:{meet:'文教委員会'}})).total, 0, q);
+  }
+  assert.equal((await query(host, {q:'説明要旨乙',filters:{member:searchMember}})).total, 1);
+  assert.equal((await query(host, {q:'答弁案限定甲 説明要旨乙'})).total, 0);
+  for (const memberId of [m,searchMember]) {
+    assert.equal((await query(host,{filters:{member:memberId},q:'一覧回帰専用案件 案件限定丙'})).total, 1);
+  }
+  assert.equal((await query(host,{page:'members',member:searchMember,q:'答弁案限定甲'})).total, 0);
+  for (const api of [finance,arranger,outside]) {
+    for (const q of ['答弁案限定甲','会議録限定甲','案件限定丙','説明要旨乙','履行根拠甲']) {
+      assert.equal((await query(api,{q})).total, 0);
+    }
+    assert.doesNotMatch(JSON.stringify(await api('print',{rows:[{...answered,index:0},{...answered,index:1}]})), /限定甲|要旨乙|限定丙|根拠甲/);
+  }
+  // 他課の期限が早くても協力課での順序を変えない。
+  let orderA = await host('create',{title:'共有順序試験 A',meet,m,nd:tenDays});
+  orderA = await host('request',{...orderA,dept:fin,job:'自課',due:tenDays});
+  orderA = await host('request',{...orderA,dept:other,job:'他課',due:today});
+  let orderB = await host('create',{title:'共有順序試験 B',meet,m,nd:tenDays});
+  orderB = await host('request',{...orderB,dept:fin,job:'自課',due:next});
+  const ordered = {page:'cases',q:'共有順序試験',sort:'near'};
+  assert.deepEqual((await host('view',ordered)).items.map(x=>x.id),[orderA.id,orderB.id]);
+  assert.deepEqual((await finance('view',ordered)).items.map(x=>x.id),[orderB.id,orderA.id]);
+  // 40件・41件境界で現在のページにいないことと条件外を区別する (#12)。
+  const firstPage = await host('create',{title:'ページ境界試験 先頭',meet,m,nd:today});
+  for(let i=1;i<40;i++) await host('create',{title:'ページ境界試験 '+i,meet,m,nd:next});
+  const paging = {page:'cases',q:'ページ境界試験',sort:'near',selected:firstPage.id};
+  assert.equal((await host('view',paging)).total,40);
+  assert.equal((await host('view',paging)).items[0].id,firstPage.id);
+  await host('create',{title:'ページ境界試験 40',meet,m,nd:next});
+  const pageUpdated = await host('update',{...firstPage,type:'変化なし',status:'仮登録',why:'日程変更',nd:tenDays,next:'確認する'});
+  const retained = await host('view',paging);
+  assert.equal(retained.total,41);
+  assert.equal(retained.selected.id,pageUpdated.id);
+  assert.equal(retained.selectedMatches,true);
+  assert.equal((await host('view',{...paging,offset:40})).items[0].id,pageUpdated.id);
+  const excluded = await host('view',{...paging,cat:'today'});
+  assert.equal(excluded.total,0);
+  assert.equal(excluded.selected.id,pageUpdated.id);
+  assert.equal(excluded.selectedMatches,false);
+  const unauthorized = await finance('view',paging);
+  assert.equal(unauthorized.selected,undefined);
+  assert.equal(unauthorized.selectedMatches,undefined);
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');

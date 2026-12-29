@@ -14,7 +14,18 @@ function scopeSQL(bool $shared = false, string $col = "c.dept"): string
     $transfer = isManager() ? " OR c.dest=$did" : "";
     return "(c.dept=$did OR c.id IN (SELECT cid FROM requests WHERE dept=$did AND state!='取消')$transfer)";
 }
-function metricsSQL(): array
+// 共有案件の期日は共有概要・発言と自課の未回答依頼だけから抽出する。
+function visibleDeadlinesSQL(int $did): string
+{
+    return "SELECT json_extract(c.body,'$.limit') AS due WHERE json_extract(c.body,'$.limit')!=''
+        UNION ALL SELECT r.due FROM requests r WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('未引受','引受済')
+        UNION ALL SELECT json_extract(e.value,'$.exDate') FROM json_each(c.body,'$.events') e
+            WHERE json_extract(e.value,'$.explain')='要説明' AND json_extract(e.value,'$.exDate')!=''
+        UNION ALL SELECT json_extract(p.value,'$.due') FROM json_each(c.body,'$.events') e,
+            json_each(e.value,'$.promises') p
+            WHERE json_extract(p.value,'$.fulfilled')=0 AND json_extract(p.value,'$.due')!=''";
+}
+function metricsSQL(?int $sharedDept = null): array
 {
     $now = today();
     $soon = plus(7);
@@ -29,9 +40,44 @@ function metricsSQL(): array
         "stale" => "(c.last<='$stale' AND (c.status!='保留' OR c.nd<='$now'))",
         "soon" => "EXISTS (SELECT 1 FROM deadlines d WHERE d.cid=c.id AND d.due BETWEEN '$now' AND '$soon')",
     ];
+    if ($sharedDept !== null) {
+        $did = $sharedDept;
+        $visible = visibleDeadlinesSQL($did);
+        $own = "c.dept=$did";
+        $f["late"] = "(CASE WHEN $own THEN {$f["late"]} ELSE EXISTS(SELECT 1 FROM ($visible) WHERE due<'$now') END)";
+        $f["soon"] = "(CASE WHEN $own THEN {$f["soon"]} ELSE EXISTS(SELECT 1 FROM ($visible) WHERE due BETWEEN '$now' AND '$soon') END)";
+        $f["waiting"] = "(CASE WHEN $own THEN c.waiting=1 ELSE EXISTS(SELECT 1 FROM requests r
+            WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('未引受','引受済')) END)";
+        $f["arrived"] = "(CASE WHEN $own THEN c.arrived=1 ELSE EXISTS(SELECT 1 FROM requests r
+            WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('回答済','差戻し')) END)";
+        $f["unassigned"] = "($own AND c.owner IS NULL)";
+    }
     $f["focus"] = "(" . implode(" OR ", $f) . ")";
     $f["open"] = "1";
     return $f;
+}
+// 既存の限定欄索引は候補抽出だけに使用する。本文から案件共通・発言単位を再構成するため再保存は不要。
+function registerPrivateSearch(): void
+{
+    global $db;
+    $db->sqliteCreateFunction("gikai_private_words", static function (string $body, int $seq): string {
+        static $lastBody = null, $case = [], $words = [];
+        if ($lastBody !== $body) {
+            $lastBody = $body;
+            $case = dec($body);
+            $words = [];
+        }
+        if (!isset($words[$seq])) {
+            if ($seq === -1) {
+                $words[$seq] = normal($case["memo"] . $case["reason"] . $case["owner"] . $case["hold"] . $case["resume"]);
+            } else {
+                $e = $case["events"][$seq];
+                $words[$seq] = normal($e["source"] . $e["draftText"] . $e["minutes"] . $e["exNote"] .
+                    $e["why"] . implode("", array_column($e["promises"], "proof")));
+            }
+        }
+        return $words[$seq];
+    }, 2, PDO::SQLITE_DETERMINISTIC);
 }
 function condition(array $p, string $page): array
 {
@@ -47,7 +93,7 @@ function condition(array $p, string $page): array
     $bind = [];
     $link = [];
     $cat = txt($p, "cat", false) ?: "all";
-    $flags = metricsSQL();
+    $flags = metricsSQL($shared && !isPlanner() ? $did : null);
     if ($page === "home" && worker() && ($p["scope"] ?? "") === "me") {
         $where[] = "c.owner=$uid";
     }
@@ -58,9 +104,6 @@ function condition(array $p, string $page): array
         valid(isset($flags[$cat]));
         $where[] = "c.status!='終結'";
         $where[] = $flags[$cat];
-        if ($shared && !isPlanner()) {
-            $where[] = scopeSQL();
-        }
     }
     if (isset($f["dept"])) {
         $where[] = "c.dept=" . idOf($f, "dept");
@@ -105,13 +148,19 @@ function condition(array $p, string $page): array
     if ($q !== "") {
         $words = preg_split("/\s+/u", $q, -1, PREG_SPLIT_NO_EMPTY);
         valid(count($words) <= 10, "検索語は10個以内にしてください。");
+        if (!isPlanner()) {
+            registerPrivateSearch();
+        }
         foreach ($words as $word) {
             $key = normal($word);
             $common = "instr(c.public_text,?)>0 OR instr(l.words,?)>0";
             array_push($bind, $key, $key);
             if (!isPlanner()) {
-                $common .= " OR (c.dept=$did AND instr(c.private_text,?)>0) OR EXISTS(SELECT 1 FROM requests r WHERE r.cid=c.id AND (c.dept=$did OR (r.dept=$did AND r.state!='取消')) AND instr(r.words,?)>0)";
-                array_push($bind, $key, $key);
+                $common .= " OR (CASE WHEN c.dept=$did AND instr(c.private_text,?)>0 THEN
+                    (instr(gikai_private_words(c.body,-1),?)>0 OR instr(gikai_private_words(c.body,l.seq),?)>0)
+                    ELSE 0 END) OR EXISTS(SELECT 1 FROM requests r
+                    WHERE r.cid=c.id AND (c.dept=$did OR (r.dept=$did AND r.state!='取消')) AND instr(r.words,?)>0)";
+                array_push($bind, $key, $key, $key, $key);
             }
             $link[] = "($common)";
         }
@@ -167,6 +216,14 @@ function view(array $p): array
         "CASE WHEN c.status='終結' THEN 2 WHEN c.late_at<'" .
         today() .
         "' THEN 0 ELSE 1 END,CASE WHEN c.status!='終結' THEN c.near END,c.near DESC,c.id DESC";
+    if (in_array($page, ["cases", "saved"], true) && !isPlanner()) {
+        $visible = visibleDeadlinesSQL($did);
+        $near = "CASE WHEN c.dept=$did OR c.status='終結' THEN c.near
+            ELSE min(c.nd,coalesce((SELECT min(due) FROM ($visible)),c.nd)) END";
+        $late = metricsSQL($did)["late"];
+        $order = "CASE WHEN c.status='終結' THEN 2 WHEN $late THEN 0 ELSE 1 END,
+            CASE WHEN c.status!='終結' THEN $near END,($near) DESC,c.id DESC";
+    }
     $sort = $p["sort"] ?? "near";
     if ($sort === "new") {
         $order = "c.stamp DESC,c.id DESC";
@@ -183,6 +240,10 @@ function view(array $p): array
                 today() .
                 "'),0) AS today,coalesce(sum(c.waiting),0) AS waiting FROM cases c WHERE $s AND c.status NOT IN ('終結','取消')",
         );
+    }
+    if ($page === "saved") {
+        $extra["savedCount"] = (int) val("SELECT count(*) FROM cases c WHERE c.status!='取消' AND " .
+            scopeSQL(true) . " AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.cid=c.id AND b.uid=$uid)");
     }
     if ($page === "members") {
         $mode = ($p["groupView"] ?? "") === "party" ? "party" : "member";
@@ -261,6 +322,8 @@ function view(array $p): array
         if (!in_array($s, array_column($items, "id"), true)) {
             $body = val("SELECT body FROM cases WHERE id=?", [$s]);
             if ($body && canSee($c = dec($body))) {
+                // 現在のページから外れた理由を、同じ認可・検索条件で判断する。
+                $extra["selectedMatches"] = (bool) val("SELECT EXISTS(SELECT 1$from AND c.id=?)", [...$params, $s]);
                 $extra["selected"] = project($c) + [
                     "star" => (bool) one("SELECT 1 FROM bookmarks WHERE uid=? AND cid=?", [$uid, $s]),
                 ];
