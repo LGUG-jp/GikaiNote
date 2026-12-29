@@ -1,5 +1,5 @@
 // Node.js 20+, PHP 8.3+。一時ディレクトリ専用。既設のDBには接続しない。
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -278,6 +278,51 @@ async function scenarios() {
   await host('speech', { ...corrected, ...base });
   assert.equal((await detail(host, active.id)).last, today);
   assert.equal(await stale(), 0);
+  // 対象課が一課だけの会期。引受前は旧課、引受後は新旧両課を点検する。
+  const limited = (await admin('term', { name: '特別会期', due: next, depts: [d] })).id;
+  const meeting = (await admin('meeting', { term: limited, held: today, name: '本会議' })).id;
+  const checksFor = async (api) => (await api('view', { page: 'audit', session: limited })).checks;
+  const createLimited = (api) => api('create', { meet: meeting, m, title: '所管替えの確認' });
+  const source = await createLimited(host);
+  await host('termCheck', { term: limited, value: '登録済', version: (await checksFor(host))[0].version });
+  const offered = await host('offer', { ...source, dest: fin, why: '業務移管' });
+  assert.deepEqual(await checksFor(finance), []);
+  const incoming = await finance('view', { page: 'requests', req: 'in' });
+  assert.deepEqual(incoming.transfers.map((x) => x.id), [source.id]);
+  await finance('accept', offered);
+  const counts = (rows) => rows.map((x) => [x.dept, x.amount, x.value]);
+  assert.deepEqual(counts(await checksFor(host)), [[d, 0, '未確認']]);
+  const received = await checksFor(finance);
+  assert.deepEqual(counts(received), [[fin, 1, '未確認']]);
+  assert.deepEqual(counts(await checksFor(arranger)), [[d, 0, '未確認']]);
+  await finance('termCheck', { term: limited, value: '登録済', version: received[0].version });
+  await createLimited(outside);
+  assert.deepEqual(counts(await checksFor(outside)), [[other, 1, '未確認']]);
+  const extra = await host('create', { meet, m, title: '別会期の発言' });
+  await host('speech', { ...extra, ...speech, meet: meeting });
+  assert.deepEqual(counts(await checksFor(host)), [[d, 1, '未確認']]);
+  const past = (await detail(finance, id)).tasks[0];
+  assert.equal(past.sender, d);
+  assert.equal(past.state, '確認済');
+  await outside('request', { ...ref(latest), dept: fin, job: '再試算', due: next });
+  assert.deepEqual((await detail(finance, id)).tasks.map((t) => t.sender), [d, other]);
+  // 旧版の欠落を一時DBだけに再現し、確認済みの課を上書きしないことを検証。
+  run(main, '-r', `require "app/core.php"; $db = dbOpen();
+    sql("DELETE FROM checks WHERE term=? AND dept=?", [$argv[1], $argv[2]]);`, String(limited), String(other));
+  for (const args of [['--aply'], ['--apply', 'extra']]) {
+    const result = spawnSync(php, ['bin/reconcile-checks.php', ...args], {
+      cwd: root, env: env(main), encoding: 'utf8',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /使い方.*--apply/);
+    assert.equal(result.stdout, '');
+  }
+  assert.match(run(main, 'bin/reconcile-checks.php'), /1件/);
+  assert.deepEqual(await checksFor(outside), []);
+  assert.match(run(main, 'bin/reconcile-checks.php', '--apply'), /1件/);
+  assert.match(run(main, 'bin/reconcile-checks.php', '--apply'), /0件/);
+  assert.deepEqual(counts(await checksFor(outside)), [[other, 1, '未確認']]);
+  assert.deepEqual(counts(await checksFor(finance)), [[fin, 1, '登録済']]);
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');
@@ -285,13 +330,15 @@ async function scenarios() {
   await member('boot', {}, 401);
   await finance('logout');
   await finance('boot', {}, 401);
+  const beforeBackup = await detail(outside, id);
+  const beforeHistory = await outside('history', { id });
   run(main, 'bin/backup.php', backup);
   run(restore, 'bin/restore.php', join(backup, readdirSync(backup)[0]));
   srv.kill();
   await start(restore);
   const restored = await sign('other');
-  assert.deepEqual(await detail(restored, id), latest);
-  assert.deepEqual(await restored('history', { id }), hist);
+  assert.deepEqual(await detail(restored, id), beforeBackup);
+  assert.deepEqual(await restored('history', { id }), beforeHistory);
   await (
     await sign('owner')
   )('detail', { id }, 404);
