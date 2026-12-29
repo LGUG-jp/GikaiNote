@@ -165,6 +165,7 @@ let who,
   csrf = '',
   seq = 0,
   idle,
+  idleGen = 0,
   timer,
   formAction,
   lastFocus,
@@ -255,28 +256,38 @@ async function api(op, args = {}) {
     e.status = response.status;
     throw e;
   }
-  if (op === 'logout') clearTimeout(idle);
+  if (op === 'logout') {
+    ++idleGen;
+    clearTimeout(idle);
+  }
   else if (op !== 'session') scheduleIdle(1800000);
   return d;
 }
 function scheduleIdle(ms = 1800000) {
+  const gen = ++idleGen;
   clearTimeout(idle);
   idle = setTimeout(async () => {
     try {
       const d = await api('session');
+      if (gen !== idleGen) return;
       if (d.signedIn && d.remaining > 0) {
         scheduleIdle(Math.max(1000, d.remaining * 1000));
         return;
       }
-    } catch {
-      gate('一定時間操作がなかったためログイン画面に戻りました。');
-      return;
+      gate('一定時間操作がなかったためログアウトしました。');
+    } catch (e) {
+      if (gen !== idleGen) return;
+      if (e && (e.status === 401 || e.status === 419)) {
+        gate(e.message || '一定時間操作がなかったためログアウトしました。');
+        return;
+      }
+      scheduleIdle(60000);
     }
-    gate('一定時間操作がなかったためログアウトしました。');
   }, ms);
 }
 function gate(msg = '', change = false) {
   ++seq;
+  ++idleGen;
   clearTimeout(idle);
   closeModal();
   document.body.className = 'locked';

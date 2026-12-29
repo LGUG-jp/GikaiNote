@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'node:net';
+import vm from 'node:vm';
 const folder = mkdtempSync(join(tmpdir(), 'gikai-regression-')),
   root = fileURLToPath(new URL('../', import.meta.url)),
   php = process.env.PHP || 'php';
@@ -486,6 +487,36 @@ async function scenarios() {
     ['missing-handled', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DROP TABLE handled");', f)],
     ['missing-catalog', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DELETE FROM catalog");', f)],
     ['wrong-version', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA user_version=2");', f)],
+    [
+      'missing-checks-pk',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE checks_bak(term INTEGER REFERENCES terms,dept INTEGER REFERENCES departments,value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1);INSERT INTO checks_bak SELECT * FROM checks;DROP TABLE checks;ALTER TABLE checks_bak RENAME TO checks;");',
+          f,
+        ),
+    ],
+    [
+      'missing-history-unique',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE history_bak(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cases,version INTEGER,at TEXT,performed TEXT,uid INTEGER REFERENCES users,department TEXT,author TEXT,title TEXT,description TEXT,changed TEXT,snapshot TEXT);INSERT INTO history_bak SELECT * FROM history;DROP TABLE history;ALTER TABLE history_bak RENAME TO history;");',
+          f,
+        ),
+    ],
+    [
+      'missing-checks-fk',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE checks_bak(term INTEGER,dept INTEGER,value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(term,dept));INSERT INTO checks_bak SELECT * FROM checks;DROP TABLE checks;ALTER TABLE checks_bak RENAME TO checks;");',
+          f,
+        ),
+    ],
     ['empty-file', (f) => writeFileSync(f, '')],
   ];
   for (const [label, corrupt] of brokenCases) {
@@ -517,6 +548,72 @@ async function scenarios() {
   await (
     await sign('owner')
   )('detail', { id }, 404);
+  // 無操作タイマーの古い確認通信失敗が最新の正常操作を潰さないこと (#6)。
+  {
+    const coreSrc = readFileSync(join(root, 'public/core.js'), 'utf8');
+    const apiMatch = coreSrc.match(/async function api\([\s\S]*?\n\}\nfunction scheduleIdle\([\s\S]*?\n\}/);
+    assert.ok(apiMatch, 'api/scheduleIdle functions not found');
+    const timers = new Map();
+    let tid = 0;
+    let gates = 0;
+    let rejectStale;
+    let mode = 'stale-reject';
+    const ctx = {
+      csrf: 'tok',
+      idle: null,
+      idleGen: 0,
+      clearTimeout: (id) => timers.delete(id),
+      setTimeout: (fn, ms) => {
+        const id = ++tid;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      gate: () => {
+        gates++;
+        ctx.idleGen++;
+        timers.clear();
+      },
+      fetch: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        if (body.op === 'session') {
+          if (mode === 'stale-reject') {
+            return new Promise((_res, rej) => {
+              rejectStale = rej;
+            });
+          }
+          if (mode === 'transient-fail') throw new TypeError('Failed to fetch');
+          if (mode === 'auth-fail') {
+            return { ok: false, status: 419, json: async () => ({ error: 'expired' }) };
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(apiMatch[0], ctx);
+    ctx.scheduleIdle(1000);
+    const first = [...timers.values()][0].fn();
+    await ctx.api('star', { id: 1 });
+    assert.equal(timers.size, 1);
+    assert.equal([...timers.values()][0].ms, 1800000);
+    rejectStale(new TypeError('network glitch'));
+    await first;
+    assert.equal(gates, 0, 'stale session error must not call gate');
+    assert.equal(timers.size, 1, 'latest idle timer must remain');
+    assert.equal([...timers.values()][0].ms, 1800000);
+    // 有効世代での一時通信障害はログアウトせず60秒後に再確認。
+    mode = 'transient-fail';
+    await [...timers.values()][0].fn();
+    assert.equal(gates, 0, 'transient session error must not call gate');
+    assert.equal(timers.size, 1);
+    assert.equal([...timers.values()][0].ms, 60000);
+    // 419等の確定失効ではログイン画面へ戻す。
+    mode = 'auth-fail';
+    await [...timers.values()][0].fn();
+    assert.equal(gates, 1, '419 session error must call gate');
+    assert.equal(timers.size, 0);
+    checks += 4;
+  }
   console.log('PASS', checks, 'HTTP checks, workflow, permissions, concurrency and restore');
 }
 try {

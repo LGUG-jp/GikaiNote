@@ -44,57 +44,93 @@ function dbOpen(bool $create = false): PDO
 function verifyDatabase(PDO $db, bool $full = false): bool
 {
     $schema = [
-        "catalog" => ["id", "version"],
-        "departments" => ["id", "name"],
-        "users" => ["id", "login", "name", "role", "dept", "scope", "active", "hash", "must_change", "version"],
-        "parties" => ["id", "name"],
-        "members" => ["id", "name", "party", "version"],
-        "terms" => ["id", "name", "due", "version"],
-        "checks" => ["term", "dept", "value", "at", "by", "version"],
-        "meetings" => ["id", "term", "name", "held"],
-        "settings" => ["id", "cutoff", "version"],
+        "catalog" => [["id", "version"], ["id"], [], []],
+        "departments" => [["id", "name"], ["id"], [["name"]], []],
+        "users" => [
+            ["id", "login", "name", "role", "dept", "scope", "active", "hash", "must_change", "version"],
+            ["id"],
+            [["login"]],
+            ["dept" => "departments"],
+        ],
+        "parties" => [["id", "name"], ["id"], [["name"]], []],
+        "members" => [["id", "name", "party", "version"], ["id"], [], ["party" => "parties"]],
+        "terms" => [["id", "name", "due", "version"], ["id"], [["name"]], []],
+        "checks" => [
+            ["term", "dept", "value", "at", "by", "version"],
+            ["term", "dept"],
+            [["term", "dept"]],
+            ["term" => "terms", "dept" => "departments"],
+        ],
+        "meetings" => [["id", "term", "name", "held"], ["id"], [["term", "name", "held"]], ["term" => "terms"]],
+        "settings" => [["id", "cutoff", "version"], ["id"], [], []],
         "cases" => [
-            "id",
-            "version",
-            "dept",
-            "owner",
-            "dest",
-            "status",
-            "nd",
-            "last",
-            "checked",
-            "stamp",
-            "near",
-            "late_at",
-            "waiting",
-            "arrived",
-            "draft",
-            "public_text",
-            "private_text",
-            "body",
+            [
+                "id",
+                "version",
+                "dept",
+                "owner",
+                "dest",
+                "status",
+                "nd",
+                "last",
+                "checked",
+                "stamp",
+                "near",
+                "late_at",
+                "waiting",
+                "arrived",
+                "draft",
+                "public_text",
+                "private_text",
+                "body",
+            ],
+            ["id"],
+            [],
+            ["dept" => "departments", "owner" => "users", "dest" => "departments"],
         ],
-        "statements" => ["id", "original"],
-        "links" => ["cid", "sid", "seq", "meet", "member", "party", "verified", "words"],
-        "requests" => ["cid", "seq", "dept", "person", "state", "due", "words"],
-        "deadlines" => ["cid", "due"],
+        "statements" => [["id", "original"], ["id"], [], []],
+        "links" => [
+            ["cid", "sid", "seq", "meet", "member", "party", "verified", "words"],
+            ["cid", "sid"],
+            [["cid", "sid"]],
+            [
+                "cid" => "cases",
+                "sid" => "statements",
+                "meet" => "meetings",
+                "member" => "members",
+                "party" => "parties",
+            ],
+        ],
+        "requests" => [
+            ["cid", "seq", "dept", "person", "state", "due", "words"],
+            ["cid", "seq"],
+            [["cid", "seq"]],
+            ["cid" => "cases", "dept" => "departments", "person" => "users"],
+        ],
+        "deadlines" => [["cid", "due"], [], [], ["cid" => "cases"]],
         "history" => [
-            "id",
-            "cid",
-            "version",
-            "at",
-            "performed",
-            "uid",
-            "department",
-            "author",
-            "title",
-            "description",
-            "changed",
-            "snapshot",
+            [
+                "id",
+                "cid",
+                "version",
+                "at",
+                "performed",
+                "uid",
+                "department",
+                "author",
+                "title",
+                "description",
+                "changed",
+                "snapshot",
+            ],
+            ["id"],
+            [["cid", "version"]],
+            ["cid" => "cases", "uid" => "users"],
         ],
-        "bookmarks" => ["uid", "cid"],
-        "handled" => ["uid", "token", "action", "cid", "at"],
-        "audit" => ["id", "at", "uid", "action", "target", "ok"],
-        "attempts" => ["subject", "at"],
+        "bookmarks" => [["uid", "cid"], ["uid", "cid"], [["uid", "cid"]], ["uid" => "users", "cid" => "cases"]],
+        "handled" => [["uid", "token", "action", "cid", "at"], ["uid", "token"], [["uid", "token"]], []],
+        "audit" => [["id", "at", "uid", "action", "target", "ok"], ["id"], [], []],
+        "attempts" => [["subject", "at"], [], [], []],
     ];
     try {
         if (
@@ -104,10 +140,58 @@ function verifyDatabase(PDO $db, bool $full = false): bool
         ) {
             return false;
         }
-        foreach ($schema as $table => $required) {
-            $cols = $db->query('PRAGMA table_info("' . $table . '")')->fetchAll(PDO::FETCH_COLUMN, 1);
-            if (array_diff($required, $cols)) {
+        $tables = $db
+            ->query("SELECT name FROM sqlite_master WHERE type='table'")
+            ->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($schema as $table => [$requiredCols, $requiredPk, $requiredUniques, $requiredFks]) {
+            if (!in_array($table, $tables, true)) {
                 return false;
+            }
+            $info = $db->query('PRAGMA table_info("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC);
+            $cols = array_column($info, "name");
+            if (array_diff($requiredCols, $cols)) {
+                return false;
+            }
+            $pks = [];
+            foreach ($info as $c) {
+                if ((int) $c["pk"] > 0) {
+                    $pks[(int) $c["pk"]] = $c["name"];
+                }
+            }
+            ksort($pks);
+            if (array_values($pks) !== $requiredPk) {
+                return false;
+            }
+            if ($requiredUniques) {
+                $uniques = [];
+                foreach ($db->query('PRAGMA index_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC) as $idx) {
+                    if ((int) $idx["unique"] === 1 && (int) $idx["partial"] === 0) {
+                        $idxCols = $db
+                            ->query('PRAGMA index_info("' . $idx["name"] . '")')
+                            ->fetchAll(PDO::FETCH_ASSOC);
+                        usort($idxCols, fn($a, $b) => (int) $a["seqno"] <=> (int) $b["seqno"]);
+                        $uniques[] = array_column($idxCols, "name");
+                    }
+                }
+                foreach ($requiredUniques as $uq) {
+                    if (!in_array($uq, $uniques, true)) {
+                        return false;
+                    }
+                }
+            }
+            if ($requiredFks) {
+                $fks = [];
+                foreach (
+                    $db->query('PRAGMA foreign_key_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC)
+                    as $fk
+                ) {
+                    $fks[$fk["from"]] = $fk["table"];
+                }
+                foreach ($requiredFks as $fromCol => $targetTable) {
+                    if (($fks[$fromCol] ?? null) !== $targetTable) {
+                        return false;
+                    }
+                }
             }
         }
         return (int) $db->query("SELECT count(*) FROM catalog WHERE id=1")->fetchColumn() === 1 &&
