@@ -249,7 +249,8 @@ function setup(v) {
       );
     } else {
       closeModal();
-      toast(r.warning || '設定を保存しました');
+      if (r.warning) toast(r.warning, 12000);
+      else toast('設定を保存しました');
     }
     await loadView();
   });

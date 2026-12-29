@@ -230,7 +230,9 @@ function requestForm(c) {
     const missing = receiverMissing(formEl('dept').value);
     $('#receiverHelp').hidden = !missing;
     $('#receiverHelp').textContent = missing ? receiverHelp : '';
-    formEl('dept').setAttribute('aria-describedby', 'receiverHelp');
+    const deptSelect = formEl('dept');
+    if (missing) deptSelect.setAttribute('aria-describedby', 'receiverHelp');
+    else deptSelect.removeAttribute('aria-describedby');
     if ($('#err').textContent === receiverHelp) $('#err').textContent = '';
   }
   formEl('dept').onchange = updateReceiver;
