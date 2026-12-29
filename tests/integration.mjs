@@ -517,6 +517,16 @@ async function scenarios() {
           f,
         ),
     ],
+    [
+      'wrong-fk-target-col',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;DROP TABLE checks;CREATE TABLE checks(term INTEGER REFERENCES terms(id),dept INTEGER REFERENCES departments(name),value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(term,dept));");',
+          f,
+        ),
+    ],
     ['empty-file', (f) => writeFileSync(f, '')],
   ];
   for (const [label, corrupt] of brokenCases) {

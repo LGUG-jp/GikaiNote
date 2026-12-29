@@ -50,18 +50,23 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ["id", "login", "name", "role", "dept", "scope", "active", "hash", "must_change", "version"],
             ["id"],
             [["login"]],
-            ["dept" => "departments"],
+            [[["dept"], "departments", ["id"]]],
         ],
         "parties" => [["id", "name"], ["id"], [["name"]], []],
-        "members" => [["id", "name", "party", "version"], ["id"], [], ["party" => "parties"]],
+        "members" => [["id", "name", "party", "version"], ["id"], [], [[["party"], "parties", ["id"]]]],
         "terms" => [["id", "name", "due", "version"], ["id"], [["name"]], []],
         "checks" => [
             ["term", "dept", "value", "at", "by", "version"],
             ["term", "dept"],
             [["term", "dept"]],
-            ["term" => "terms", "dept" => "departments"],
+            [[["term"], "terms", ["id"]], [["dept"], "departments", ["id"]]],
         ],
-        "meetings" => [["id", "term", "name", "held"], ["id"], [["term", "name", "held"]], ["term" => "terms"]],
+        "meetings" => [
+            ["id", "term", "name", "held"],
+            ["id"],
+            [["term", "name", "held"]],
+            [[["term"], "terms", ["id"]]],
+        ],
         "settings" => [["id", "cutoff", "version"], ["id"], [], []],
         "cases" => [
             [
@@ -86,7 +91,11 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ],
             ["id"],
             [],
-            ["dept" => "departments", "owner" => "users", "dest" => "departments"],
+            [
+                [["dept"], "departments", ["id"]],
+                [["owner"], "users", ["id"]],
+                [["dest"], "departments", ["id"]],
+            ],
         ],
         "statements" => [["id", "original"], ["id"], [], []],
         "links" => [
@@ -94,20 +103,24 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ["cid", "sid"],
             [["cid", "sid"]],
             [
-                "cid" => "cases",
-                "sid" => "statements",
-                "meet" => "meetings",
-                "member" => "members",
-                "party" => "parties",
+                [["cid"], "cases", ["id"]],
+                [["sid"], "statements", ["id"]],
+                [["meet"], "meetings", ["id"]],
+                [["member"], "members", ["id"]],
+                [["party"], "parties", ["id"]],
             ],
         ],
         "requests" => [
             ["cid", "seq", "dept", "person", "state", "due", "words"],
             ["cid", "seq"],
             [["cid", "seq"]],
-            ["cid" => "cases", "dept" => "departments", "person" => "users"],
+            [
+                [["cid"], "cases", ["id"]],
+                [["dept"], "departments", ["id"]],
+                [["person"], "users", ["id"]],
+            ],
         ],
-        "deadlines" => [["cid", "due"], [], [], ["cid" => "cases"]],
+        "deadlines" => [["cid", "due"], [], [], [[["cid"], "cases", ["id"]]]],
         "history" => [
             [
                 "id",
@@ -125,9 +138,14 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ],
             ["id"],
             [["cid", "version"]],
-            ["cid" => "cases", "uid" => "users"],
+            [[["cid"], "cases", ["id"]], [["uid"], "users", ["id"]]],
         ],
-        "bookmarks" => [["uid", "cid"], ["uid", "cid"], [["uid", "cid"]], ["uid" => "users", "cid" => "cases"]],
+        "bookmarks" => [
+            ["uid", "cid"],
+            ["uid", "cid"],
+            [["uid", "cid"]],
+            [[["uid"], "users", ["id"]], [["cid"], "cases", ["id"]]],
+        ],
         "handled" => [["uid", "token", "action", "cid", "at"], ["uid", "token"], [["uid", "token"]], []],
         "audit" => [["id", "at", "uid", "action", "target", "ok"], ["id"], [], []],
         "attempts" => [["subject", "at"], [], [], []],
@@ -143,7 +161,8 @@ function verifyDatabase(PDO $db, bool $full = false): bool
         $tables = $db
             ->query("SELECT name FROM sqlite_master WHERE type='table'")
             ->fetchAll(PDO::FETCH_COLUMN);
-        foreach ($schema as $table => [$requiredCols, $requiredPk, $requiredUniques, $requiredFks]) {
+        $tablePks = [];
+        foreach ($schema as $table => [$requiredCols, $requiredPk, $requiredUniques]) {
             if (!in_array($table, $tables, true)) {
                 return false;
             }
@@ -159,9 +178,11 @@ function verifyDatabase(PDO $db, bool $full = false): bool
                 }
             }
             ksort($pks);
-            if (array_values($pks) !== $requiredPk) {
+            $pkCols = array_values($pks);
+            if ($pkCols !== $requiredPk) {
                 return false;
             }
+            $tablePks[$table] = $pkCols;
             if ($requiredUniques) {
                 $uniques = [];
                 foreach ($db->query('PRAGMA index_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC) as $idx) {
@@ -179,18 +200,33 @@ function verifyDatabase(PDO $db, bool $full = false): bool
                     }
                 }
             }
-            if ($requiredFks) {
-                $fks = [];
-                foreach (
-                    $db->query('PRAGMA foreign_key_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC)
-                    as $fk
-                ) {
-                    $fks[$fk["from"]] = $fk["table"];
+        }
+        foreach ($schema as $table => [, , , $requiredFks]) {
+            $grouped = [];
+            foreach (
+                $db->query('PRAGMA foreign_key_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC)
+                as $fk
+            ) {
+                $grouped[(int) $fk["id"]][] = $fk;
+            }
+            $actualFks = [];
+            foreach ($grouped as $rows) {
+                usort($rows, fn($a, $b) => (int) $a["seq"] <=> (int) $b["seq"]);
+                $targetTable = $rows[0]["table"];
+                $fromCols = [];
+                $toCols = [];
+                foreach ($rows as $seq => $r) {
+                    $fromCols[] = $r["from"];
+                    $toCols[] = $r["to"] ?? ($tablePks[$targetTable][$seq] ?? null);
                 }
-                foreach ($requiredFks as $fromCol => $targetTable) {
-                    if (($fks[$fromCol] ?? null) !== $targetTable) {
-                        return false;
-                    }
+                $actualFks[] = [$fromCols, $targetTable, $toCols];
+            }
+            if (count($actualFks) !== count($requiredFks)) {
+                return false;
+            }
+            foreach ($requiredFks as $reqFk) {
+                if (!in_array($reqFk, $actualFks, true)) {
+                    return false;
                 }
             }
         }
