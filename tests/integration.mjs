@@ -1,6 +1,6 @@
 // Node.js 20+, PHP 8.3+。一時ディレクトリ専用。既設のDBには接続しない。
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'node:net';
+import vm from 'node:vm';
 const folder = mkdtempSync(join(tmpdir(), 'gikai-regression-')),
   root = fileURLToPath(new URL('../', import.meta.url)),
   php = process.env.PHP || 'php';
@@ -47,13 +48,12 @@ async function start(dir) {
   }
   throw Error('PHPの起動に失敗しました。');
 }
-function client() {
-  let csrf = '',
-    cookie = '';
-  return async (op, data = {}, status = 200) => {
+function client(shared = null) {
+  const state = shared || { csrf: '', cookie: '' };
+  const fn = async (op, data = {}, status = 200) => {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'X-Gikai': '1', 'X-CSRF': csrf, 'Content-Type': 'application/json', cookie },
+      headers: { 'X-Gikai': '1', 'X-CSRF': state.csrf, 'Content-Type': 'application/json', cookie: state.cookie },
       body: JSON.stringify({ token: key(), ...data, op }),
     });
     const v = await response.json();
@@ -62,13 +62,15 @@ function client() {
       status,
       op + ' expected ' + status + ' actual ' + response.status + ' ' + (v.error || ''),
     );
-    csrf = v.csrf ?? csrf;
+    state.csrf = v.csrf ?? state.csrf;
     delete v.csrf;
     const raw = response.headers.get('set-cookie');
-    if (raw) cookie = raw.split(';')[0];
+    if (raw) state.cookie = raw.split(';')[0];
     checks++;
     return v;
   };
+  fn.state = state;
+  return fn;
 }
 const secrets = {};
 async function sign(id, pw) {
@@ -414,6 +416,61 @@ async function scenarios() {
   const unauthorized = await finance('view',paging);
   assert.equal(unauthorized.selected,undefined);
   assert.equal(unauthorized.selectedMatches,undefined);
+  // 過去実施日の進捗追記で最新の現状・印刷用現状を上書きしない (#2)。
+  let retroCase = await host('create', { title: '過去追記試験', meet, m, nd: next });
+  retroCase = await host('speech', { ...retroCase, index: 0, meet, m, party: 1, kind: '質問', q: '開館時間について', a: '検討します', explain: '不要', why: '一般質問' });
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '延長実施を決定', nd: tenDays, next: '周知を準備', performed: today });
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', note: '延長実施について協議中', performed: prev });
+  const afterRetro = await detail(host, retroCase.id);
+  assert.equal(afterRetro.summary, '延長実施を決定');
+  assert.equal(afterRetro.status, '対応中');
+  assert.equal(afterRetro.next, '周知を準備');
+  assert.equal(afterRetro.nd, tenDays);
+  assert.equal(afterRetro.last, today);
+  const retroPrint = await host('print', { rows: [{ ...retroCase, index: 0 }] });
+  assert.equal(retroPrint.records[0].c.summary, '延長実施を決定');
+  const retroHist = (await host('history', { id: retroCase.id })).history;
+  assert.equal(retroHist[0].title, '過去の経緯を追記');
+  assert.equal(retroHist[0].date, prev);
+  assert.equal(retroHist[0].at.slice(0, 10), today);
+  assert.equal(retroHist[0].text, '延長実施について協議中');
+  // 同日中の続報は通常どおり反映、過去日でも明示指定時は現在情報を更新。
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '延長実施の詳細を公表', nd: tenDays, next: '掲示を完了', performed: today });
+  assert.equal((await detail(host, retroCase.id)).summary, '延長実施の詳細を公表');
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '明示的な過去日反映', nd: tenDays, next: '再確認する', performed: prev, updateCurrent: true });
+  const afterExplicit = await detail(host, retroCase.id);
+  assert.equal(afterExplicit.summary, '明示的な過去日反映');
+  assert.equal(afterExplicit.next, '再確認する');
+  assert.equal(afterExplicit.last, today);
+  // 共有セッションの非延長確認と2タブでの作業維持・無通信失効 (#6)。
+  const tabA = await sign('owner');
+  const tabB = client({ ...tabA.state });
+  const s1 = await tabA('session');
+  assert.equal(s1.signedIn, true);
+  assert.ok(s1.remaining > 0 && s1.remaining <= 1800);
+  await sleep(1100);
+  const s2 = await tabA('session');
+  assert.equal(s2.signedIn, true);
+  assert.ok(s2.remaining <= s1.remaining);
+  await tabB('star', { ...retroCase, on: true });
+  const s3 = await tabA('session');
+  assert.equal(s3.signedIn, true);
+  assert.ok(s3.remaining >= s2.remaining);
+  const sid = tabA.state.cookie.split('=')[1];
+  const sessFile = join(main, 'sessions', 'sess_' + sid);
+  const rawSess = readFileSync(sessFile, 'utf8');
+  writeFileSync(sessFile, rawSess.replace(/last\|i:\d+;/, 'last|i:' + (Math.floor(Date.now() / 1000) - 1805) + ';'));
+  const expired = await tabA('session');
+  assert.equal(expired.signedIn, false);
+  assert.equal(expired.remaining, 0);
+  await tabB('boot', {}, 419);
+  const longTab = await sign('owner');
+  const longSid = longTab.state.cookie.split('=')[1];
+  const longFile = join(main, 'sessions', 'sess_' + longSid);
+  writeFileSync(longFile, readFileSync(longFile, 'utf8').replace(/since\|i:\d+;/, 'since|i:' + (Math.floor(Date.now() / 1000) - 28805) + ';'));
+  const maxExpired = await longTab('session');
+  assert.equal(maxExpired.signedIn, false);
+  assert.equal(maxExpired.remaining, 0);
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');
@@ -424,15 +481,149 @@ async function scenarios() {
   const beforeBackup = await detail(outside, id);
   const beforeHistory = await outside('history', { id });
   run(main, 'bin/backup.php', backup);
-  run(restore, 'bin/restore.php', join(backup, readdirSync(backup)[0]));
+  const backupFile = join(backup, readdirSync(backup)[0]);
+  // 必須テーブル・初期行・版が欠けたバックアップと空ファイルは復元・検査で拒否する (#9)。
+  const brokenCases = [
+    ['missing-handled', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DROP TABLE handled");', f)],
+    ['missing-catalog', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DELETE FROM catalog");', f)],
+    ['wrong-version', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA user_version=2");', f)],
+    [
+      'missing-checks-pk',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE checks_bak(term INTEGER REFERENCES terms,dept INTEGER REFERENCES departments,value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1);INSERT INTO checks_bak SELECT * FROM checks;DROP TABLE checks;ALTER TABLE checks_bak RENAME TO checks;");',
+          f,
+        ),
+    ],
+    [
+      'missing-history-unique',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE history_bak(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cases,version INTEGER,at TEXT,performed TEXT,uid INTEGER REFERENCES users,department TEXT,author TEXT,title TEXT,description TEXT,changed TEXT,snapshot TEXT);INSERT INTO history_bak SELECT * FROM history;DROP TABLE history;ALTER TABLE history_bak RENAME TO history;");',
+          f,
+        ),
+    ],
+    [
+      'missing-checks-fk',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;CREATE TABLE checks_bak(term INTEGER,dept INTEGER,value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(term,dept));INSERT INTO checks_bak SELECT * FROM checks;DROP TABLE checks;ALTER TABLE checks_bak RENAME TO checks;");',
+          f,
+        ),
+    ],
+    [
+      'wrong-fk-target-col',
+      (f) =>
+        run(
+          main,
+          '-r',
+          '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA foreign_keys=OFF;DROP TABLE checks;CREATE TABLE checks(term INTEGER REFERENCES terms(id),dept INTEGER REFERENCES departments(name),value TEXT NOT NULL DEFAULT \'未確認\',at TEXT,by TEXT,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(term,dept));");',
+          f,
+        ),
+    ],
+    ['empty-file', (f) => writeFileSync(f, '')],
+  ];
+  for (const [label, corrupt] of brokenCases) {
+    const src = join(folder, 'bad-' + label + '.sqlite3');
+    const dst = join(folder, 'dst-' + label);
+    copyFileSync(backupFile, src);
+    corrupt(src);
+    const res = spawnSync(php, ['bin/restore.php', src], { env: env(dst), cwd: root, encoding: 'utf8' });
+    assert.notEqual(res.status, 0, label + ' restore should fail');
+    assert.equal(existsSync(join(dst, 'gikai.sqlite3')), false, label + ' should not write db');
+    const chkDir = join(folder, 'chk-' + label);
+    mkdirSync(chkDir);
+    copyFileSync(src, join(chkDir, 'gikai.sqlite3'));
+    const verify = run(chkDir, '-r', 'require "app/core.php"; try { echo verifyDatabase(dbOpen(), false) ? "OK" : "NG"; } catch (Throwable) { echo "NG"; }');
+    assert.equal(verify, 'NG', label + ' verifyDatabase should return false');
+  }
+  run(restore, 'bin/restore.php', backupFile);
+  assert.equal(run(restore, '-r', 'require "app/core.php"; echo verifyDatabase(dbOpen(), false) ? "OK" : "NG";'), 'OK');
+  const overwrite = spawnSync(php, ['bin/restore.php', backupFile], { env: env(restore), cwd: root, encoding: 'utf8' });
+  assert.notEqual(overwrite.status, 0);
   srv.kill();
   await start(restore);
   const restored = await sign('other');
   assert.deepEqual(await detail(restored, id), beforeBackup);
   assert.deepEqual(await restored('history', { id }), beforeHistory);
+  const restoredNew = await restored('create', { title: '復元後の新規登録試験', meet, m, nd: next });
+  await restored('update', { ...restoredNew, type: '変化なし', status: '仮登録', why: '確認待ち', nd: tenDays, next: '担当確認' });
+  assert.equal((await restored('history', { id: restoredNew.id })).history.length, 2);
   await (
     await sign('owner')
   )('detail', { id }, 404);
+  // 無操作タイマーの古い確認通信失敗が最新の正常操作を潰さないこと (#6)。
+  {
+    const coreSrc = readFileSync(join(root, 'public/core.js'), 'utf8');
+    const apiMatch = coreSrc.match(/async function api\([\s\S]*?\n\}\nfunction scheduleIdle\([\s\S]*?\n\}/);
+    assert.ok(apiMatch, 'api/scheduleIdle functions not found');
+    const timers = new Map();
+    let tid = 0;
+    let gates = 0;
+    let rejectStale;
+    let mode = 'stale-reject';
+    const ctx = {
+      csrf: 'tok',
+      idle: null,
+      idleGen: 0,
+      clearTimeout: (id) => timers.delete(id),
+      setTimeout: (fn, ms) => {
+        const id = ++tid;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      gate: () => {
+        gates++;
+        ctx.idleGen++;
+        timers.clear();
+      },
+      fetch: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        if (body.op === 'session') {
+          if (mode === 'stale-reject') {
+            return new Promise((_res, rej) => {
+              rejectStale = rej;
+            });
+          }
+          if (mode === 'transient-fail') throw new TypeError('Failed to fetch');
+          if (mode === 'auth-fail') {
+            return { ok: false, status: 419, json: async () => ({ error: 'expired' }) };
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(apiMatch[0], ctx);
+    ctx.scheduleIdle(1000);
+    const first = [...timers.values()][0].fn();
+    await ctx.api('star', { id: 1 });
+    assert.equal(timers.size, 1);
+    assert.equal([...timers.values()][0].ms, 1800000);
+    rejectStale(new TypeError('network glitch'));
+    await first;
+    assert.equal(gates, 0, 'stale session error must not call gate');
+    assert.equal(timers.size, 1, 'latest idle timer must remain');
+    assert.equal([...timers.values()][0].ms, 1800000);
+    // 有効世代での一時通信障害はログアウトせず60秒後に再確認。
+    mode = 'transient-fail';
+    await [...timers.values()][0].fn();
+    assert.equal(gates, 0, 'transient session error must not call gate');
+    assert.equal(timers.size, 1);
+    assert.equal([...timers.values()][0].ms, 60000);
+    // 419等の確定失効ではログイン画面へ戻す。
+    mode = 'auth-fail';
+    await [...timers.values()][0].fn();
+    assert.equal(gates, 1, '419 session error must call gate');
+    assert.equal(timers.size, 0);
+    checks += 4;
+  }
   console.log('PASS', checks, 'HTTP checks, workflow, permissions, concurrency and restore');
 }
 try {

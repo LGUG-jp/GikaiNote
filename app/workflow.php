@@ -9,6 +9,12 @@ function progress(array $p, array &$c): array
     if ($type === "課内メモのみ") {
         return saveCase($c, "課内メモを更新", "課内限定の内容を更新しました。", false);
     }
+    $when = dt($p + ["performed" => today()], "performed", true, -1);
+    $real = $type === "進捗あり";
+    if ($when < $c["last"] && empty($p["updateCurrent"])) {
+        $text = $real ? note($p, "note") : txt($p, "why");
+        return saveCase($c, $real ? "過去の経緯を追記" : "過去の確認を追記", $text, false, false, $when);
+    }
     $from = $c["status"];
     $state = pick($p, "status", OPEN_STATES);
     valid($from === "仮登録" ? $state !== "保留" : $state !== "仮登録", "仮登録からは対応中に変更できます。");
@@ -29,7 +35,6 @@ function progress(array $p, array &$c): array
     if (isset($p["limit"])) {
         $c["limit"] = dt($p, "limit", false);
     }
-    $real = $type === "進捗あり";
     if ($real) {
         $c["summary"] = note($p, "note");
     }
@@ -42,7 +47,6 @@ function progress(array $p, array &$c): array
         $before .
         " → " .
         $c["nd"];
-    $when = dt($p + ["performed" => today()], "performed", true, -1);
     return saveCase($c, $real ? "進捗を記録" : "状況を確認（変化なし）", $text, $real, false, $when);
 }
 function requestWork(array $p, array &$c): array

@@ -164,6 +164,14 @@ function updateForm(c) {
       wrapPart('moving', area('note', '進捗・協議内容（共有）', '', true, '例　財政課から経費の回答を受領', 3)) +
       wrapPart('still', select('why', '変化がない理由', ['回答待ち', '判断待ち', '日程待ち', 'その他'])) +
       wrapPart(
+        'retro',
+        tip(
+          '最終進捗日（' +
+            day(c.last, true) +
+            '）より前の実施日のため、履歴にのみ追記します。現在の状況・状態・次の対応は変更しません。',
+        ) + check('updateCurrent', '現在の状況・状態・次の対応もこの内容で更新する', false),
+      ) +
+      wrapPart(
         'normal',
         inp('next', '次の対応', c.next, true) +
           duo(
@@ -189,10 +197,13 @@ function updateForm(c) {
   );
   function sync() {
     const normal = formEl('type').value !== '課内メモのみ';
+    const retro = normal && !!formEl('performed').value && formEl('performed').value < c.last;
+    const updateCurrent = !retro || formEl('updateCurrent').checked;
     showPart('moving', formEl('type').value === '進捗あり');
     showPart('still', formEl('type').value === '変化なし');
-    showPart('normal', normal);
-    showPart('holdbox', normal && formEl('status').value === '保留');
+    showPart('retro', retro);
+    showPart('normal', normal && updateCurrent);
+    showPart('holdbox', normal && updateCurrent && formEl('status').value === '保留');
     formEl('performed').disabled = !normal;
   }
   dlg.querySelector('form').onchange = sync;
