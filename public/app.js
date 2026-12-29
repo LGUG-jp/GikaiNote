@@ -25,7 +25,6 @@ async function act(a, v, el) {
       break;
     case 'reload':
       closeModal();
-      if (!admin()) meta = await api('boot');
       await loadView({ keep: true });
       toast('最新の状態になりました');
       break;
@@ -119,6 +118,9 @@ async function act(a, v, el) {
       break;
     case 'more':
       return menuMore(c, el);
+    case 'fullTitle':
+      if (c) modal(idText(c.id) + '　件名の全文', `<p>${esc(c.title)}</p>`);
+      break;
     case 'add':
       return addForm();
     case 'splitCase':
@@ -196,6 +198,8 @@ async function act(a, v, el) {
       return closeModal();
     case 'help':
       return help();
+    case 'focusHelp':
+      return focusHelp();
     case 'notices': {
       const count = board.notices.count || 0;
       pop(
@@ -258,7 +262,11 @@ document.addEventListener('click', (ev) => {
   act(el.dataset.act, el.dataset.v || '', el).catch(showError);
 });
 document.addEventListener('keydown', (e) => {
-  if (dlg.open || !who || admin()) return;
+  if (dlg.open || !who || e.isComposing) return;
+  if (admin()) {
+    if (e.key === 'Escape') document.body.classList.remove('drawer');
+    return;
+  }
   if (e.key === 'Escape') {
     hidePopup();
     document.body.classList.remove('drawer');
@@ -283,13 +291,20 @@ document.addEventListener('keydown', (e) => {
   }
 });
 let searchTimer;
-document.addEventListener('input', (e) => {
-  if (e.target.id !== 'search' || e.isComposing) return;
+// IMEによっては確定時に isComposing=false の input が来ない。両方届く場合は検索を重ねない。
+document.addEventListener('compositionend', searchInput);
+document.addEventListener('input', searchInput);
+function searchInput(e) {
+  if (e.target.id !== 'search' || e.isComposing || e.target.value === ui.q) return;
   const q = e.target.value;
   if (ui.page !== 'cases') {
     Object.assign(ui, { page: 'cases', filters: {}, cat: 'all', tab: 'info', selected: null });
-    $('#sidebar .nav.active')?.classList.remove('active');
-    $('#sidebar [data-v="cases"]').classList.add('active');
+    for (const link of $$('#sidebar .nav')) {
+      const selected = link.dataset.v === 'cases';
+      link.classList.toggle('active', selected);
+      if (selected) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
   }
   ui.keep = false;
   ui.inside = false;
@@ -304,7 +319,7 @@ document.addEventListener('input', (e) => {
   searchTimer = setTimeout(() => {
     if (seq === ticket) loadView({ partial: true }).catch(showError);
   }, 220);
-});
+}
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.id === 'owner') {

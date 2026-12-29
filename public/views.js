@@ -3,13 +3,18 @@ function shell() {
   const visible = menus.filter(
     ([key]) => !((key === 'handoff' && !manager()) || (key === 'requests' && planner())),
   );
+  const primary = planner()
+    ? `<button type="button" class="fab" data-act="nav" data-v="cases" title="案件一覧">${icon('folder', 19)}<span>案件一覧</span></button>`
+    : meta.meetings.length
+      ? `<button type="button" class="fab" data-act="add" title="案件を登録">${icon('plus', 24)}<span>案件を登録</span></button>`
+      : '';
   $('#header').innerHTML =
     `<div class="brand">${ib('menu', 'menu', 'メニューを切り替え', '', '', 23)}${navLogo}</div>
  <label class="searchbox">${icon('search', 23)}<input id="search" maxlength="160" type="text" enterkeyhint="search" autocomplete="off" aria-label="案件を検索" value="${esc(ui.q)}" placeholder="件名・議員名・答弁内容を検索"><kbd ${ui.q ? 'hidden' : ''}>/</kbd><button type="button" data-act="clearSearch" class="ic sm" aria-label="検索をクリア" ${ui.q ? '' : 'hidden'}>${icon('x', 19)}</button></label>
  <div class="tools">${ib('mobileSearch', 'search', '検索欄を開く', '', 'onlysmall', 23)}${ib('help', 'help', '使い方', '', 'desktophelp', 23)}${ib('notices', 'bell', 'お知らせ' + unseen + '件', '', unseen ? 'notify' : '', 23)}<div class="divider"></div>
  <button class="account" data-act="profile" aria-label="アカウントとログアウト"><span class="avatar">${esc(who.name[0])}</span><span class="identity"><b>${esc(who.name)}</b><small>${esc(who.dept)}　${who.role}</small></span><span class="chev">${icon('down', 18)}</span></button></div>`;
   $('#sidebar').innerHTML =
-    `<div class="mobilebrand">${navLogo}${ib('menu', 'x', '閉じる')}</div>${planner() ? btn('nav', '案件一覧', 'folder', 'fab', 'cases').replace('案件一覧', '<span>案件一覧</span>') : btn('add', '案件を登録', 'plus', 'fab').replace('案件を登録', '<span>案件を登録</span>').replace('width="19" height="19"', 'width="24" height="24"').replace('class="fab"', 'class="fab" title="案件を登録"')}
+    `<div class="mobilebrand">${navLogo}${ib('menu', 'x', '閉じる')}</div>${primary}
  ${visible.map(([key, k, t], i) => `${i === 5 ? '<div class="navhr"></div><span class="navlabel">議会対応</span>' : ''}<button class="nav ${ui.page === key ? 'active' : ''}" title="${t}" data-act="nav" data-v="${key}" ${ui.page === key ? 'aria-current="page"' : ''}>${icon(k, 21, ui.page === key && ['home', 'mark'].includes(k))}<span>${t}</span>${key === 'requests' && unseen ? '<span class="navnum">' + unseen + '</span>' : ''}</button>`).join('')}
  <div class="asidebottom">${town}<button class="demo" data-act="profile" title="アカウント">${icon('setting', 19)}<span>アカウント</span></button>${btn('help', '使い方', 'help', 'bare mobileonly')}</div>`;
 }
@@ -30,6 +35,18 @@ function render(partial = false) {
           : ui.page === 'handoff'
             ? handoffPage()
             : listPage();
+  observeCaseTitle();
+}
+// フォント読み込み・一覧幅の変更後も、件名が2行に収まらないときだけ全文への入口を出す。
+const titleObserver = new ResizeObserver(([entry]) => {
+  const title = entry.target;
+  if (title.isConnected)
+    title.closest('.dhead').querySelector('[data-act="fullTitle"]').hidden = title.scrollHeight <= title.clientHeight;
+});
+function observeCaseTitle() {
+  titleObserver.disconnect();
+  const title = $('.dhead h2');
+  if (title) titleObserver.observe(title);
 }
 const catName = {
   focus: '要確認の案件',
@@ -47,11 +64,59 @@ const catName = {
 function metrics() {
   return `<div class="metrics">${cats.map(([k, label, tone], i) => `<button data-act="metric" data-v="${k}" class="metric ${tone} ${ui.cat === k ? 'active' : ''}" aria-pressed="${ui.cat === k}"><span><label>${label}</label><span class="num">${board.counts[k]}</span><span class="unit">件</span></span>${art(i)}</button>`).join('')}</div>`;
 }
+// 検索・絞り込みが空になった場合と、登録前の台帳を区別する。
+function emptyList(home, fav, filtered) {
+  if (fav && !board.savedCount)
+    return empty('ブックマークはまだありません', '案件の詳細で右上のブックマークを押すと、ここから開けます。',
+      'mark', btn('nav', '案件一覧を見る', 'folder', 'soft', 'cases'));
+  if (ui.q || filtered) {
+    const actions =
+      (ui.q ? btn('clearSearch', '検索語をクリア', 'x', 'soft') : '') +
+      (filtered ? btn('resetFilter', '絞り込みを解除', 'tune', 'soft') : '');
+    return empty('該当する案件はありません',
+      ui.q ? '検索語を短くするか、条件を減らしてみてください。' : '条件を減らすと、ほかの案件も確認できます。',
+      'search', `<div class="row wrap">${actions}</div>`);
+  }
+  if (home && ui.cat !== 'focus')
+    return empty('該当する案件はありません', '選択中の条件を解除すると、ホームの「要確認」に戻ります。',
+      'check', btn('resetCat', '要確認の案件に戻る', 'back', 'soft'));
+  if (home && board.counts.open)
+    return empty('いま確認が必要な案件はありません',
+      '未終結の案件は ' + board.counts.open + ' 件です。確認日や期限が近づくと、ここに表示されます。',
+      'check', btn('metric', '未終結の案件を見る', 'list', 'soft', 'open'));
+  if (planner())
+    return empty(home ? '対象課に未終結の案件はありません' : '表示できる案件はありません',
+      '取りまとめ担当は、指定された課の案件と点検状況を確認できます。',
+      'review', btn('nav', '会期の点検を見る', 'review', 'soft', 'audit'));
+  if (home && ui.scope === 'me')
+    return empty('自分が担当する未終結の案件はありません', '自課に切り替えると、ほかの職員が担当する案件も確認できます。',
+      'person', btn('scope', '自課の案件を見る', 'office', 'soft', 'dept'));
+  if (home && board.notices.count)
+    return empty('確認が必要な依頼があります', '自課が主担当の未終結案件はありません。他課から届いた依頼は「依頼・回答」で確認できます。',
+      'inbox', btn('nav', '依頼・回答を見る', 'inbox', 'btn', 'requests'));
+  if (home && current())
+    return empty('自課の未終結案件はありません', '終結した案件は「案件一覧」からも確認できます。', 'check');
+  if (!meta.meetings.length)
+    return empty('会議の登録をお待ちください', '管理者に「会期・会議」で会議の追加を依頼してください。追加後に更新すると、案件を登録できます。',
+      'calendar', btn('reload', '登録状況を更新', 'rewind', 'soft'));
+
+  return `<div class="case-start">
+    <div><h3>${home ? '自課の未終結案件はありません' : 'まだ案件がありません'}</h3>
+      <p class="sub">議会での質問・要望・指摘を、対応を追いたい論点ごとに1件ずつ登録します。</p>
+      ${btn('add', '案件を登録', 'plus', 'btn')}</div>
+    <ol class="case-steps" aria-label="案件の登録から対応開始まで">
+      <li><b>案件を仮登録</b>${sub('会議と件名を入力します。議員は未確認でも構いません。')}</li>
+      <li><b>発言・答弁を記録</b>${sub('発言の要旨や、答弁で約束したことを残します。')}</li>
+      <li><b>対応を開始</b>${sub('進捗と次回確認日を記録し、状態を「対応中」にします。')}</li>
+    </ol></div>`;
+}
 function listPage() {
   const home = ui.page === 'home',
     fav = ui.page === 'saved',
     rows = board.items,
-    filters = Object.keys(ui.filters);
+    filters = Object.keys(ui.filters),
+    categoryChanged = ui.cat !== (home ? 'focus' : 'all'),
+    hasDetail = !!current();
   const scope = planner()
     ? tag('許可された課の集計')
     : seg(
@@ -62,25 +127,34 @@ function listPage() {
         ],
         ui.scope,
       );
+  const showAdd = !planner() && meta.meetings.length && (rows.length || fav || ui.q || categoryChanged || filters.length);
   const header = home
     ? heading('ホーム', scope, true) + metrics()
     : heading(
         fav ? 'ブックマーク' : '案件一覧',
-        btn('printList', '印刷', 'print', 'outline') + (planner() ? '' : btn('add', '案件を登録', 'plus', 'btn')),
+        (rows.length ? btn('printList', '印刷', 'print', 'outline') : '') +
+          (showAdd ? btn('add', '案件を登録', 'plus', 'btn') : ''),
       );
-  let title = ui.q ? '検索結果' : fav ? '保存した案件' : catName[ui.cat];
-  const ctrls = `<div class="actions">${btn('filter', '絞り込み', 'tune', 'ctrl ' + (filters.length ? 'active' : ''))}${ib('sort', 'sort', '並べ替え', '', 'sm')}</div>`;
+  const title = ui.q ? '検索結果' : fav ? '保存した案件' : catName[ui.cat];
+  const info = home && ui.cat === 'focus' ? ib('focusHelp', 'help', '要確認の条件を見る', '', 'sm', 18) : '';
+  const ctrls = `<div class="actions">${btn('filter', '絞り込み', 'tune', 'ctrl ' + (filters.length || categoryChanged ? 'active' : ''))}${ib('sort', 'sort', '並べ替え', '', 'sm')}</div>`;
+  const chip = (action, label, value = '') =>
+    `<button type="button" class="chip" data-act="${action}" data-v="${esc(value)}" title="${esc(label)}" aria-label="${esc(label)}の指定を解除">${icon('x', 17)}<span class="ellipsis">${esc(label)}</span></button>`;
   const tags = [
-    ...(ui.q ? [btn('clearSearch', ui.q, 'x', 'chip')] : []),
-    ...filters.map((k) => btn('drop', filterLabel(k, ui.filters[k]), 'x', 'chip', k)),
+    ...(categoryChanged ? [chip('resetCat', catName[ui.cat])] : []),
+    ...(ui.q ? [chip('clearSearch', ui.q)] : []),
+    ...filters.map((k) => chip('drop', filterLabel(k, ui.filters[k]), k)),
   ];
-  if (ui.cat !== (home ? 'focus' : 'all')) tags.unshift(btn('resetCat', '絞り込み解除', 'x', 'chip'));
   return (
     header +
-    `<div class="split ${ui.expanded ? 'large' : ''}"><section class="panel listpanel"><div class="listhead"><div class="panelTop"><h2>${title} ${count(board.total)}</h2>${ctrls}</div>${tags.length ? '<div class="filters">' + tags.join('') + '</div>' : ''}</div>
- <div class="scroll listbody">${rows.length ? rows.map(renderRow).join('') : home && !filters.length && ui.cat === 'focus' && board.counts.open ? empty('いま確認が必要な案件はありません', '未終結の案件は ' + board.counts.open + ' 件です。次の確認日や期限が来ると、ここに表示されます。', 'check', btn('metric', '未終結の案件を見る', 'list', 'soft', 'open')) : home && !planner() && !filters.length && !board.counts.open ? empty('未終結の案件はありません', '会議と議員、件名が分かれば登録できます。議員は未確認でも構いません。', 'file', btn('add', '最初の案件を登録', 'plus', 'btn')) : empty(fav && !board.savedCount ? 'まだ保存されていません' : '該当する案件はありません', fav && !board.savedCount ? '案件詳細のブックマークを押して追加します。' : '条件を変更すると、ほかの案件を確認できます。', 'folder', btn('nav', '案件一覧を見る', '', 'soft', 'cases'))}</div>
- ${pager()}${home && !planner() ? ib('add', 'plus', '案件を登録', '', 'mobileadd', 24) : ''}${home ? `<div class="listfoot">${btn('nav', 'すべての案件を見る', 'list', 'bare', 'cases')}</div>` : ''}</section>
- <section class="panel detail" aria-label="案件詳細">${detail()}</section></div>`
+    `<div class="split ${ui.expanded ? 'large' : ''}"><section class="panel listpanel">
+      <div class="listhead"><div class="panelTop"><h2><span aria-live="polite">${title} ${count(board.total)}</span>${info}</h2>${ctrls}</div>
+        ${tags.length ? '<div class="filters">' + tags.join('') + '</div>' : ''}</div>
+      <div class="scroll listbody">${rows.length ? rows.map(renderRow).join('') : emptyList(home, fav, filters.length || (!home && categoryChanged))}</div>
+      ${pager()}${home && !planner() && meta.meetings.length ? ib('add', 'plus', '案件を登録', '', 'mobileadd', 24) : ''}
+      ${home ? `<div class="listfoot">${btn('nav', 'すべての案件を見る', 'list', 'bare', 'cases')}</div>` : ''}
+    </section>
+    ${hasDetail ? `<section class="panel detail" aria-label="案件詳細">${detail()}</section>` : ''}</div>`
   );
 }
 function renderRow(c) {
@@ -88,22 +162,34 @@ function renderRow(c) {
     at = nextAt(c),
     sel = ui.selected === c.id,
     deadline = deadlines(c)[0];
-  let task = c.dept + '・' + c.owner;
+  let task;
   if (!active(c)) task = c.result;
   else if (deadline?.task) task = deadline.task.dept + 'の回答待ち';
-  else if (c.status === '仮登録') task = '答弁内容の確認';
+  else if (c.status === '仮登録' && mine(c)) task = c.events[0].q ? '進捗を記録' : '発言・答弁を記録';
   else if (flags(c).includes('stale')) task = '最終更新 ' + day(c.last);
   else task = c.next;
+  const dateLabel = !active(c) ? '終結' : deadline?.date === at ? '期限' : '確認';
   const dateText = at === today ? '今日' : day(at);
-  return `<div class="caserow ${sel ? 'selected' : ''}" tabindex="0" role="button" aria-pressed="${sel}" data-act="open" data-v="${c.id}" aria-label="${esc(c.title)}の詳細"><span class="topic ${topics[c.icon] || 'sky'}">${icon(c.icon, 23)}</span>
+  return `<div class="caserow ${sel ? 'selected' : ''}" tabindex="0" role="button" aria-pressed="${sel}" data-act="open" data-v="${c.id}" aria-label="${esc(c.title)}の詳細　${esc(t)}　${dateLabel} ${dateText}"><span class="topic ${topics[c.icon] || 'sky'}">${icon(c.icon, 23)}</span>
  <div class="grow"><div class="caseTitle ellipsis">${esc(c.title)}${c.star ? '<span class="pin">' + icon('mark', 15, true) + '</span>' : ''}</div><div class="caseMeta ellipsis">${esc(memberName(c.events[0]))}<span class="sep">·</span>${esc(task)}</div></div>
- <div class="caseRight">${tag(t, tone)}<span class="caseDate ${tone === 'rose' ? 'danger' : ''}">${dateText}</span></div>${mine(c) && active(c) ? ib('quick', 'edit', '進捗を記録', c.id, 'quick sm', 18) : ''}</div>`;
+ <div class="caseRight">${tag(t, tone)}<span class="caseDate ${tone === 'rose' ? 'danger' : ''}" title="${day(at, true)}">${dateLabel} ${dateText}</span></div>${mine(c) && active(c) ? ib('quick', 'edit', '進捗を記録', c.id, 'quick sm', 18) : ''}</div>`;
+}
+// 初回の発言を補完するまでは、再質問の追加ではなく既存の発言（index 0）へ誘導する。
+function draftGuide(hasSpeech) {
+  const steps = ['仮登録', '発言・答弁', '対応開始'];
+  const currentStep = hasSpeech ? 2 : 1;
+  return `<section class="draft-guide" aria-label="対応開始までの手順">
+    <ol>${steps.map((step, index) => `<li ${index === currentStep ? 'aria-current="step"' : ''}>
+      ${index < currentStep ? icon('check', 17) : `<span>${index + 1}</span>`}${step}</li>`).join('')}</ol>
+    ${hasSpeech
+      ? sub('「進捗を記録」で次の対応を入力し、状態を「対応中」にして保存します。')
+      : btn('voice', '発言・答弁を記録', 'edit', 'btn', 0)}
+  </section>`;
 }
 function detail() {
   const c = current();
-  if (!c) return empty('案件を選択', '一覧から案件を選んでください。', 'file');
-  const edit = mine(c) && active(c),
-    first = c.events[0];
+  if (!c) return '';
+  const edit = mine(c) && active(c);
   const tabs = [
     ['info', '概要'],
     ['voices', '発言・答弁'],
@@ -113,12 +199,13 @@ function detail() {
   if (planner()) tabs.splice(2, 2);
   else if (!mine(c)) tabs.pop();
   if (!tabs.some((t) => t[0] === ui.tab)) ui.tab = 'info';
+  const guide = edit && c.status === '仮登録' && ['info', 'voices'].includes(ui.tab);
   return `${ui.keep ? `<div class="retained"><span>${board.selectedMatches ? '更新後、案件は別のページに移動しました' : '更新後、一覧の条件から外れました'}</span>${btn('dropKeep', '一覧に戻る', '', 'bare')}</div>` : ''}<div class="dhead"><div class="between"><div class="row">${ib('back', 'back', '一覧に戻る', '', 'sm detailreturn')}<span class="id">${idText(c.id)}</span>${tag(c.status, { 対応中: 'mint', 仮登録: 'grey', 保留: 'gold', 終結: 'grey' }[c.status])}</div>
  <div class="row tight">${ib('star', 'mark', c.star ? 'ブックマークを解除' : 'ブックマークに追加', '', 'sm ' + (c.star ? 'blue' : ''), 21, c.star)}${ib('print', 'print', '案件を印刷', '', 'sm', 20)}${ib('expand', 'expand', ui.expanded ? '一覧と並べて表示' : '詳細を広げる', '', 'sm expandbtn', 20)}${ib('more', 'more', 'その他の操作', '', 'sm')}</div></div>
- <h2>${esc(c.title)}</h2><div class="row wrap tight"><span class="inline">${icon('office', 16)}${esc(c.dept)}</span>${mine(c) ? `<span class="inline">　${icon('person', 16)}${esc(c.owner || '担当未定')}</span>` : ''}</div></div>
+ <h2>${esc(c.title)}</h2><div class="row wrap tight">${btn('fullTitle', '件名の全文', '', 'linkbtn', '', 'hidden')}<span class="inline">${icon('office', 16)}${esc(c.dept)}</span>${mine(c) ? `<span class="inline">　${icon('person', 16)}${esc(c.owner || '担当未定')}</span>` : ''}</div></div>
  <div class="tabs">${tabs.map(([v, t, n]) => `<button data-act="tab" data-v="${v}" class="tab ${ui.tab === v ? 'active' : ''}" aria-pressed="${ui.tab === v}">${t}${n ? ' ' + n : ''}</button>`).join('')}</div>
- <div class="scroll detailcontent" id="detailbody">${ui.tab === 'info' ? overview(c) : ui.tab === 'voices' ? voices(c) : ui.tab === 'tasks' ? taskPanel(c) : logs(c)}</div>
- <div class="detailfoot">${edit ? btn('request', '他課に依頼', 'inbox', 'outline') + btn('update', '進捗を記録', 'edit', 'btn') : !active(c) && mine(c) && manager() ? btn('reopen', '案件を再開', 'history', 'btn') : !mine(c) && !planner() ? (ui.tab === 'tasks' ? btn('nav', '依頼・回答へ', 'inbox', 'outline', 'requests') : btn('tab', '自課への依頼を確認', 'inbox', 'btn', 'tasks')) : btn('print', '説明用に印刷', 'print', 'outline')}</div>`;
+ <div class="scroll detailcontent" id="detailbody">${guide ? draftGuide(!!c.events[0].q) : ''}${ui.tab === 'info' ? overview(c) : ui.tab === 'voices' ? voices(c) : ui.tab === 'tasks' ? taskPanel(c) : logs(c)}</div>
+ <div class="detailfoot">${edit ? btn('request', '他課に依頼', 'inbox', 'outline') + btn('update', '進捗を記録', 'edit', guide && !c.events[0].q ? 'soft' : 'btn') : !active(c) && mine(c) && manager() ? btn('reopen', '案件を再開', 'history', 'btn') : !mine(c) && !planner() ? (ui.tab === 'tasks' ? btn('nav', '依頼・回答へ', 'inbox', 'outline', 'requests') : btn('tab', '自課への依頼を確認', 'inbox', 'btn', 'tasks')) : btn('print', '説明用に印刷', 'print', 'outline')}</div>`;
 }
 function overview(c) {
   const records = recentStatements(c),
@@ -133,8 +220,6 @@ function overview(c) {
     first += `<div class="dueLine ${isDue ? 'danger' : ''}">${icon('time', 17)}<span class="grow">${esc(d.what)}　${day(d.date)}まで</span>${d.task && mine(c) ? btn('tab', '依頼を見る', '', 'bare', 'tasks') : ''}</div>`;
   if (active(c) && mine(c) && c.tasks.some((t) => t.state === '回答済' || t.state === '差戻し'))
     first += `<div class="msg between"><strong>未確認の回答・差戻しがあります</strong>${btn('tab', '確認する', '', 'bare', 'tasks')}</div>`;
-  if (c.status === '仮登録' && !c.events[0].q && mine(c))
-    first += `<div class="msg between"><span>発言内容が未登録です</span>${btn('voice', '内容を登録', 'edit', 'bare', 0)}</div>`;
   return (
     (c.dest ? transferLine(c) : '') +
     (mine(c) && !c.uid ? tip('担当者が未定です。管理職が基本情報から担当者を設定できます。') : '') +
@@ -192,6 +277,7 @@ function taskCard(c, t, context = 'detail') {
 function detailRefresh() {
   if (!$('.detail')) return;
   $('.detail').innerHTML = detail();
+  observeCaseTitle();
   if (ui.tab === 'logs') loadLogs().catch(showError);
   document.body.classList.toggle('inside', ui.inside);
   $$('.caserow').forEach((el) => {
@@ -205,7 +291,7 @@ function voices(c) {
   const can = mine(c) && active(c);
   return (
     (can
-      ? `<div class="between" style="margin-bottom:13px"><b>発言 ${c.events.length}件</b>${btn('voice', '発言を追加', 'plus', 'bare', -1)}</div>`
+      ? `<div class="between" style="margin-bottom:13px"><b>発言 ${c.events.length}件</b>${btn('voice', '別の発言を追加', 'plus', 'bare', -1)}</div>`
       : '') +
     c.events
       .map(
@@ -222,7 +308,7 @@ function voices(c) {
      ? (e.source ? block('資料名・保存先', e.source, 'lock') : '') +
        (e.draftText ? block('答弁書案', e.draftText) : '') +
        (e.minutes ? block('会議録原文', e.minutes) : '') +
-       `<div class="row wrap">${can ? btn('voice', '答弁・説明を記録', 'edit', 'outline', i) : ''}${e.q ? btn('splitCase', '別の案件にも登録', 'link', 'bare', i) : ''}</div>`
+       `<div class="row wrap">${can ? btn('voice', e.q ? '答弁・説明を記録' : 'この発言を記録', 'edit', 'outline', i) : ''}${e.q ? btn('splitCase', '別の案件にも登録', 'link', 'bare', i) : ''}</div>`
      : ''
  }</article>`,
       )
@@ -286,7 +372,10 @@ function requestsPage() {
            ),
          )
          .join('')}</div>`
-     : transfers.length ? '' : empty('表示する依頼はありません', '現在の所属課に該当する依頼はありません。', 'inbox')
+     : transfers.length ? '' : incoming
+       ? empty('受けた依頼はありません', '他課から依頼が届いたら、ここで引き受けて回答します。', 'inbox')
+       : empty('出した依頼はありません', '自課が主担当の案件を開き、「他課に依頼」から依頼内容と回答期限を登録します。',
+           'inbox', btn('nav', '案件一覧を見る', 'folder', 'soft', 'cases'))
  }</div>${pager()}</section>`
   );
 }
@@ -330,7 +419,16 @@ function membersPage() {
   );
 }
 function table(head, rows) {
-  return `<table class="summary-table"><thead><tr>${head.map((h) => '<th>' + h + '</th>').join('')}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((x, i) => '<td class="' + (i === r.length - 1 ? 'actioncol' : '') + '">' + x + '</td>').join('') + '</tr>').join('')}</tbody></table>`;
+  const headers = head.map((h) => `<th scope="col">${h}</th>`).join('');
+  const body = rows.map((row) => {
+    const cells = row.map((cell, i) => {
+      // 狭い画面では列見出しを各行に添える。引き継ぎの一括選択欄は除く。
+      const label = head[i] && !head[i].startsWith('<') ? ` data-label="${esc(head[i])}"` : '';
+      return `<td class="${i === row.length - 1 ? 'actioncol' : ''}"${label}>${cell}</td>`;
+    });
+    return `<tr>${cells.join('')}</tr>`;
+  });
+  return `<table class="summary-table"><thead><tr>${headers}</tr></thead><tbody>${body.join('')}</tbody></table>`;
 }
 function auditPage() {
   const term = meta.terms.find((s) => s.id === ui.session),
@@ -342,9 +440,10 @@ function auditPage() {
       : tag('未確認', 'gold'),
     mine(c) && c.checked < cutoff ? btn('reviewCase', '内容を点検', '', 'outline', c.id) : '',
   ]);
+  const hasMeeting = meta.meetings.some((meeting) => meeting.term === ui.session);
   const after =
     () => `<div class="selectline"><select class="meeting" id="session" aria-label="会期">${options(pairs(meta.terms), ui.session)}</select>${tag('確認期限　' + day(term.due, true), term.due < today ? 'rose' : 'sky')}</div><div class="dividerH"></div>
- <h2>各課の登録状況</h2>${sub('答弁書や委員会メモと照合してから、登録状況を更新します。')}<br>
+ <h2>各課の登録状況</h2>${sub(manager() ? '答弁書や委員会メモと照合してから、登録状況を更新します。' : '答弁書や委員会メモと照合し、各課の管理職が登録状況を更新します。')}<br>
  ${
    board.checks.length
      ? table(
@@ -359,7 +458,9 @@ function auditPage() {
        )
      : tip('表示範囲内に点検の対象課はありません。')
  }
- <div class="dividerH"></div><div class="between wrap"><h2>会期中の登録案件 ${count(board.total)}</h2>${planner() ? '' : btn('add', '案件を登録', 'plus', 'btn')}</div>${board.items.map((c) => `<button class="menuitem" data-act="jump" data-v="${c.id}">${tag(c.status)}<span class="grow">${esc(c.title)}</span><small>${esc(c.dept)}</small></button>`).join('')}`;
+ <div class="dividerH"></div><div class="between wrap"><h2>会期中の登録案件 ${count(board.total)}</h2>${planner() || !hasMeeting ? '' : btn('add', '案件を登録', 'plus', 'btn')}</div>
+ ${planner() || hasMeeting ? '' : tip('この会期の会議が未登録です。管理者に会議の追加を依頼してください。')}
+ ${board.items.map((c) => `<button class="menuitem" data-act="jump" data-v="${c.id}">${tag(c.status)}<span class="grow">${esc(c.title)}</span><small>${esc(c.dept)}</small></button>`).join('')}`;
   return (
     heading(
       '会期の点検',
