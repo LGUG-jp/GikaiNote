@@ -1,0 +1,6 @@
+/data/
+/local-data/
+/php/
+*.sqlite3*
+*.log
+*.tmp

@@ -1,0 +1,280 @@
+// Node.js 20+, PHP 8.3+。一時ディレクトリ専用。既設のDBには接続しない。
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createServer } from 'node:net';
+const folder = mkdtempSync(join(tmpdir(), 'gikai-regression-')),
+  root = fileURLToPath(new URL('../', import.meta.url)),
+  php = process.env.PHP || 'php';
+const main = join(folder, 'data'),
+  restore = join(folder, 'restore'),
+  backup = join(folder, 'backup');
+mkdirSync(backup);
+const env = (dir) => ({ ...process.env, GIKAI_DATA: dir, PHP_CLI_SERVER_WORKERS: '' });
+const run = (dir, ...args) => execFileSync(php, args, { env: env(dir), cwd: root, encoding: 'utf8' });
+const key = () => randomBytes(16).toString('hex');
+let srv,
+  url,
+  checks = 0;
+async function start(dir) {
+  const listener = createServer();
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  const port = listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  url = `http://127.0.0.1:${port}/api.php`;
+  const config = env(dir);
+  delete config.PHP_CLI_SERVER_WORKERS;
+  srv = spawn(php, ['-S', '127.0.0.1:' + port, '-t', 'public'], {
+    cwd: root,
+    env: config,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  srv.stderr.on('data', (data) => {
+    if (/Warning|Fatal|Notice|Deprecated|Exception/.test(data)) console.error(String(data));
+  });
+  for (let i = 0; i < 50; i++) {
+    try {
+      await fetch(url.slice(0, -7));
+      return;
+    } catch {
+      await sleep(80);
+    }
+  }
+  throw Error('PHPの起動に失敗しました。');
+}
+function client() {
+  let csrf = '',
+    cookie = '';
+  return async (op, data = {}, status = 200) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'X-Gikai': '1', 'X-CSRF': csrf, 'Content-Type': 'application/json', cookie },
+      body: JSON.stringify({ token: key(), ...data, op }),
+    });
+    const v = await response.json();
+    assert.equal(
+      response.status,
+      status,
+      op + ' expected ' + status + ' actual ' + response.status + ' ' + (v.error || ''),
+    );
+    csrf = v.csrf ?? csrf;
+    delete v.csrf;
+    const raw = response.headers.get('set-cookie');
+    if (raw) cookie = raw.split(';')[0];
+    checks++;
+    return v;
+  };
+}
+const secrets = {};
+async function sign(id, pw) {
+  const api = client();
+  await api('session');
+  const { user } = await api('login', { login: id, password: pw || secrets[id] });
+  if (user.mustChange) {
+    await api('boot').then((r) => assert.ok(!r.users));
+    secrets[id] = key();
+    await api('password', { current: pw, password: secrets[id] });
+  }
+  return api;
+}
+const ref = (c) => ({ id: c.id, version: c.version });
+const detail = async (api, id) => (await api('detail', { id })).item;
+const noPrivate = (v) =>
+  assert.doesNotMatch(JSON.stringify(v), /部内機密|保管経路|決裁案原本|説明限定|非共有資料/);
+async function scenarios() {
+  const pw = run(main, 'bin/setup.php').match(/初回パスワード\s+([a-f0-9]+)/)[1];
+  await start(main);
+  const admin = await sign('admin', pw);
+  await admin('view', { page: 'home' }, 403);
+  const { today } = await admin('boot');
+  const next = new Date(Date.parse(today) + 86400000 * 4).toISOString().slice(0, 10);
+  const prev = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  const d = (await admin('department', { name: '生涯学習課' })).id,
+    fin = (await admin('department', { name: '財政課' })).id,
+    other = (await admin('department', { name: '企画課' })).id;
+  const staff = {};
+  async function createUser(login, role, dept) {
+    const r = await admin('user', { login, name: login + ' 職員', role, dept, depts: [d] });
+    staff[login] = r.id;
+    return sign(login, r.password);
+  }
+  const host = await createUser('owner', '管理職', d),
+    member = await createUser('writer', '担当者', d);
+  const finance = await createUser('finance', '管理職', fin),
+    arranger = await createUser('plan', '取りまとめ'),
+    outside = await createUser('other', '管理職', other);
+  const m = (await admin('member', { name: '佐藤 明子', party: 1 })).id;
+  const party = (await admin('party', { name: '市民の会' })).id;
+  const term = (await admin('term', { name: '12月定例会', due: next, depts: [d, fin, other] })).id;
+  const meet = (await admin('meeting', { term, held: today, name: '一般質問' })).id;
+  const committee = (await admin('meeting', { term, held: prev, name: '文教委員会' })).id;
+  const initial = { title: '市立図書館の開館時間', meet, m, token: key() };
+  const saved = await host('create', initial);
+  const id = saved.id;
+  await host('create', initial, 409);
+  let c = await detail(host, id);
+  assert.equal(c.next, '答弁と担当を確認');
+  assert.equal(c.nd, new Date(Date.parse(today) + 86400000 * 3).toISOString().slice(0, 10));
+  await outside('detail', { id }, 404);
+  await admin('detail', { id }, 404);
+  await arranger('detail', { id });
+  const secret = '部内機密';
+  const speech = {
+    meet,
+    m,
+    party: 1,
+    kind: '質問',
+    q: '開館時間を延長できませんか',
+    a: '調査と報告を行います',
+    promises: [
+      { type: '調査', due: prev },
+      { type: '報告', due: next },
+    ],
+    explain: '要説明',
+    exDate: next,
+    source: '保管経路',
+    draftText: '決裁案原本',
+  };
+  const first = await host('speech', { ...ref(c), index: 0, ...speech });
+  await host('update', { ...ref(c), type: '課内メモのみ', memo: '古い値' }, 409);
+  await member('finish', first, 403);
+  const move = {
+    type: '進捗あり',
+    note: '調査中です',
+    nd: today,
+    next: '経費を試算する',
+    status: '対応中',
+    memo: secret,
+  };
+  await host('update', { ...first, ...move, status: '保留' }, 422);
+  await host('update', { ...first, ...move });
+  c = await detail(host, id);
+  const home = await host('view', { page: 'home', cat: 'focus' });
+  assert.equal(home.total, 1);
+  assert.equal(home.counts.late, 1);
+  assert.equal(home.counts.today, 1);
+  assert.equal((await host('view', { page: 'cases', cat: 'soon' })).total, 1);
+  const sub = await host('create', {
+    sourceId: id,
+    sourceVersion: c.version,
+    index: 0,
+    title: '同じ発言の別論点',
+  });
+  assert.equal((await detail(host, sub.id)).events[0].sid, c.events[0].sid);
+  await host('cancel', { ...sub, target: '', reason: '試験用の取消' });
+  const mark = (await host('view', { page: 'audit', session: term })).checks[0];
+  await host('termCheck', { term, version: mark.version, value: '登録済' });
+  await admin('member', { id: m, version: 1, name: '佐藤 明子', party });
+  await host('speech', {
+    ...ref(c),
+    kind: '要望',
+    meet: committee,
+    m,
+    party,
+    q: '利用者に周知してほしい',
+    explain: '不要',
+    why: '個別説明は不要',
+  });
+  assert.equal((await host('view', { page: 'audit', session: term })).checks[0].value, '未確認');
+  assert.equal(
+    (await host('view', { page: 'cases', filters: { member: m, party: 1, meet: '文教委員会' } })).total,
+    0,
+  );
+  assert.equal(
+    (await host('view', { page: 'cases', filters: { member: m, party, meet: '文教委員会' } })).total,
+    1,
+  );
+  c = await detail(host, id);
+  assert.equal(c.events[0].partyName, '無所属');
+  const a = await host('request', { ...ref(c), dept: fin, job: '費用試算', due: next });
+  const b = await host('request', { ...a, dept: other, job: '非共有資料', due: next });
+  for (const api of [arranger, finance]) {
+    noPrivate(await detail(api, id));
+    await api('history', { id }, 403);
+    await api('changes', { id, version: 3 }, 403);
+    const r = await api('view', { page: 'cases', q: secret });
+    assert.equal(r.total, 0);
+    noPrivate(await api('view', { page: 'cases' }));
+    await api('update', { ...b, ...move }, 403);
+  }
+  assert.equal((await finance('view', { page: 'requests', req: 'in' })).items[0].seq, 0);
+  await finance('task', { ...b, index: 1, step: 'take' }, 403);
+  const accepted = await finance('task', { ...b, index: 0, step: 'take' });
+  const replied = await finance('task', { ...accepted, index: 0, step: 'reply', msg: '年間120万円' });
+  const checked = await host('task', { ...replied, index: 0, step: 'check' });
+  assert.equal((await detail(host, id)).tasks[1].state, '未引受');
+  const done = await host('task', { ...checked, index: 1, step: 'cancel', msg: '不要になったため' });
+  await outside('detail', { id }, 404);
+  const finish = { decision: '調査終了', reason: '費用対効果を確認', result: '検討終了', closed: today };
+  const reason = await host('finish', { ...done, ...finish }, 422);
+  assert.match(reason.error, /議員への説明/);
+  const record = {
+    ...speech,
+    index: 0,
+    promises: speech.promises.map((p) => ({ ...p, fulfilled: true, proof: '結果報告済み', doneOn: today })),
+    explain: '説明済',
+    recipient: '佐藤議員',
+    exDate: today,
+    exNote: '説明限定',
+  };
+  await host('speech', { ...done, ...record, recipient: '' }, 422);
+  const ok = await host('speech', { ...done, ...record });
+  const reviewed = await host('review', ok);
+  const before = await detail(host, id);
+  await host('handoff', { rows: [reviewed], uid: staff.writer, why: '定期異動' });
+  c = await detail(host, id);
+  assert.equal(c.uid, staff.writer);
+  assert.equal(c.nd, before.nd);
+  assert.equal(c.checked, '');
+  assert.equal(c.last, before.last);
+  noPrivate(await host('print', { rows: [{ ...ref(c), index: 0 }] }));
+  const closed = await host('finish', { ...ref(c), ...finish });
+  assert.equal((await host('view', { page: 'home', cat: 'focus' })).total, 0);
+  assert.equal((await host('view', { page: 'members', member: m, groupView: 'member' })).total, 2);
+  const reopened = await host('reopen', { ...closed, why: '追加確認', nd: next, next: '確認する' });
+  const offer = await host('offer', { ...reopened, dest: other, why: '所管変更' });
+  assert.equal((await detail(host, id)).did, d);
+  noPrivate(await detail(outside, id));
+  await outside('accept', offer);
+  await host('detail', { id }, 404);
+  await arranger('detail', { id }, 404);
+  const latest = await detail(outside, id);
+  assert.equal(latest.did, other);
+  assert.equal(latest.memo, '');
+  assert.equal(latest.events[0].source, '');
+  const redacted = await outside('changes', { id, version: 3 });
+  assert.ok(!JSON.stringify(redacted).includes(secret));
+  assert.equal((await outside('view', { page: 'cases', q: secret })).total, 0);
+  const hist = await outside('history', { id });
+  assert.match(JSON.stringify(hist), /owner 職員/);
+  assert.ok(!JSON.stringify(hist).includes(secret));
+  const logs = await admin('admin');
+  noPrivate(logs.audit);
+  const invalidate = logs.users.find((x) => x.login === 'writer');
+  await admin('user', { ...invalidate, active: false });
+  await member('boot', {}, 401);
+  await finance('logout');
+  await finance('boot', {}, 401);
+  run(main, 'bin/backup.php', backup);
+  run(restore, 'bin/restore.php', join(backup, readdirSync(backup)[0]));
+  srv.kill();
+  await start(restore);
+  const restored = await sign('other');
+  assert.deepEqual(await detail(restored, id), latest);
+  assert.deepEqual(await restored('history', { id }), hist);
+  await (
+    await sign('owner')
+  )('detail', { id }, 404);
+  console.log('PASS', checks, 'HTTP checks, workflow, permissions, concurrency and restore');
+}
+try {
+  await scenarios();
+} finally {
+  if (srv) srv.kill();
+  rmSync(folder, { recursive: true, force: true });
+}
