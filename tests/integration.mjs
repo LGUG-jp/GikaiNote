@@ -253,6 +253,31 @@ async function scenarios() {
   const hist = await outside('history', { id });
   assert.match(JSON.stringify(hist), /owner 職員/);
   assert.ok(!JSON.stringify(hist).includes(secret));
+  // 30日前の進捗を再現し、誤記訂正と実際の履行を区別する。
+  const draft = await host('create', { title: '図書館の利用状況', meet, m });
+  const promises = [
+    { type: '調査', fulfilled: true, proof: '調査票一式', doneOn: prev },
+    { type: '報告', detail: '開間時間の報告' },
+  ];
+  const base = { ...speech, index: 0, explain: '不要', why: '会議で説明', promises };
+  const recorded = await host('speech', { ...draft, ...base });
+  const active = await host('update', { ...recorded, ...move, nd: next });
+  const old = new Date(Date.parse(today) - 30 * 86400000).toISOString().slice(0, 10);
+  run(main, '-r', `require "app/core.php"; $db = dbOpen();
+    sql("UPDATE cases SET last=?, body=json_set(body, '$.last', ?) WHERE id=?", [$argv[1], $argv[1], (int)$argv[2]]);`,
+    old, String(active.id));
+  const stale = async () => (await host('view', { page: 'home', cat: 'stale' })).total;
+  assert.equal(await stale(), 1);
+  promises[0].proof = '調査票一式（訂正）';
+  promises[1].detail = '開館時間の報告';
+  const corrected = await host('speech', { ...active, ...base, whyEdit: '誤記訂正' });
+  assert.equal((await detail(host, active.id)).last, old);
+  assert.equal(await stale(), 1);
+  assert.match((await host('history', { id: active.id })).history[0].text, /誤記訂正/);
+  Object.assign(promises[1], { fulfilled: true, proof: '報告書', doneOn: today });
+  await host('speech', { ...corrected, ...base });
+  assert.equal((await detail(host, active.id)).last, today);
+  assert.equal(await stale(), 0);
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');

@@ -384,10 +384,21 @@ function menuMore(c, el) {
   );
 }
 function reviewCase(c) {
+  const records = recentStatements(c);
+  const recent = records.filter((r) => r.held === records[0].held);
+  const earlier = records.slice(recent.length);
+  const answer = ({ event: e }) =>
+    '<article class="entry">' +
+    sub(meetingName(e.meet, true) + '　' + memberName(e)) +
+    block(e.kind, e.q || '発言内容を確認中') +
+    block('答弁', e.a || (e.q ? '答弁なし' : '未確認')) +
+    '</article>';
   modal(
     '質問取り前の点検',
     sub(c.title) +
-      block('前回の答弁', c.events[0].a || '答弁なし') +
+      '<strong>直近の会議の発言・答弁</strong>' +
+      recent.map(answer).join('') +
+      (earlier.length ? fold('以前の発言・答弁（' + earlier.length + '件）', earlier.map(answer).join('')) : '') +
       block('現在の状況', c.summary || '未記録') +
       block('次の対応', c.next + '　' + day(c.nd)),
     '点検済みにする',

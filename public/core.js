@@ -7,7 +7,7 @@ const esc = (v) =>
   );
 const add = (s, d) => new Date(Date.parse(s + 'T00:00:00Z') + d * 86400000).toISOString().slice(0, 10);
 const day = (s, yr = false) =>
-  s ? (yr ? s.slice(0, 4) + '年' : '') + Number(s.slice(5, 7)) + '月' + Number(s.slice(8)) + '日' : '未設定';
+  s ? (yr ? s.slice(0, 4) + '年' : '') + Number(s.slice(5, 7)) + '月' + Number(s.slice(8, 10)) + '日' : '未設定';
 const weekday = (s) => day(s, true) + '（' + '日月火水木金土'[new Date(s + 'T00:00:00Z').getUTCDay()] + '）';
 const short = (s) => (s ? Number(s.slice(5, 7)) + '/' + Number(s.slice(8)) : '');
 const idText = (id) => 'G-' + String(id).padStart(3, '0');
@@ -182,10 +182,16 @@ const memberName = (e) => (e.m ? e.member + ' 議員' : '発言者を確認中')
 const label = (list, id) => list.find((x) => x.id === +id)?.name || '';
 const department = (id) => label(meta.departments, id);
 const meetInfo = (id) => meta.meetings.find((m) => m.id === +id);
-const meetingName = (id) => {
+const meetingName = (id, fullDate = false) => {
   const m = meetInfo(id);
-  return label(meta.terms, m.term) + '　' + m.name + '（' + short(m.held) + '）';
+  return label(meta.terms, m.term) + '　' + m.name + '（' + (fullDate ? day(m.held, true) : short(m.held)) + '）';
 };
+// 同一開催日の発言は登録順を保ち、時刻による前後関係を推測しない。
+function recentStatements(c) {
+  return c.events
+    .map((event) => ({ event, held: meetInfo(event.meet).held }))
+    .sort((a, b) => b.held.localeCompare(a.held));
+}
 const pairs = (list) => list.map((x) => [x.id, x.name]);
 const officerList = () => meta.users.map((x) => [x.id, x.name + '　(' + x.login + ')']);
 const meetingOptions = () => meta.meetings.map((m) => [m.id, meetingName(m.id)]);
