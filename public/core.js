@@ -255,13 +255,25 @@ async function api(op, args = {}) {
     e.status = response.status;
     throw e;
   }
-  clearTimeout(idle);
-  if (!['logout', 'session'].includes(op))
-    idle = setTimeout(() => {
-      gate('一定時間操作がなかったためログアウトしました。');
-      api('logout').catch(() => {});
-    }, 1800000);
+  if (op === 'logout') clearTimeout(idle);
+  else if (op !== 'session') scheduleIdle(1800000);
   return d;
+}
+function scheduleIdle(ms = 1800000) {
+  clearTimeout(idle);
+  idle = setTimeout(async () => {
+    try {
+      const d = await api('session');
+      if (d.signedIn && d.remaining > 0) {
+        scheduleIdle(Math.max(1000, d.remaining * 1000));
+        return;
+      }
+    } catch {
+      gate('一定時間操作がなかったためログイン画面に戻りました。');
+      return;
+    }
+    gate('一定時間操作がなかったためログアウトしました。');
+  }, ms);
 }
 function gate(msg = '', change = false) {
   ++seq;

@@ -76,7 +76,23 @@ try {
     $db = dbOpen();
     startSession($tls);
     if ($op === "session") {
-        send(["signedIn" => isset($_SESSION["uid"])]);
+        $now = time();
+        $active =
+            isset($_SESSION["uid"]) &&
+            $now - $_SESSION["last"] < IDLE_LIMIT &&
+            $now - $_SESSION["since"] < SESSION_LIMIT &&
+            (bool) one("SELECT 1 FROM users WHERE id=? AND version=? AND active=1", [
+                $_SESSION["uid"],
+                $_SESSION["auth"],
+            ]);
+        if (isset($_SESSION["uid"]) && !$active) {
+            audit("timeout", "", true, $_SESSION["uid"]);
+            endLogin();
+        }
+        $remaining = $active
+            ? max(1, min(IDLE_LIMIT - ($now - $_SESSION["last"]), SESSION_LIMIT - ($now - $_SESSION["since"])))
+            : 0;
+        send(["signedIn" => $active, "remaining" => $remaining]);
     }
     must(
         hash_equals($_SESSION["csrf"], $_SERVER["HTTP_X_CSRF"] ?? ""),

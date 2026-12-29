@@ -41,6 +41,84 @@ function dbOpen(bool $create = false): PDO
     );
     return $db;
 }
+function verifyDatabase(PDO $db, bool $full = false): bool
+{
+    $schema = [
+        "catalog" => ["id", "version"],
+        "departments" => ["id", "name"],
+        "users" => ["id", "login", "name", "role", "dept", "scope", "active", "hash", "must_change", "version"],
+        "parties" => ["id", "name"],
+        "members" => ["id", "name", "party", "version"],
+        "terms" => ["id", "name", "due", "version"],
+        "checks" => ["term", "dept", "value", "at", "by", "version"],
+        "meetings" => ["id", "term", "name", "held"],
+        "settings" => ["id", "cutoff", "version"],
+        "cases" => [
+            "id",
+            "version",
+            "dept",
+            "owner",
+            "dest",
+            "status",
+            "nd",
+            "last",
+            "checked",
+            "stamp",
+            "near",
+            "late_at",
+            "waiting",
+            "arrived",
+            "draft",
+            "public_text",
+            "private_text",
+            "body",
+        ],
+        "statements" => ["id", "original"],
+        "links" => ["cid", "sid", "seq", "meet", "member", "party", "verified", "words"],
+        "requests" => ["cid", "seq", "dept", "person", "state", "due", "words"],
+        "deadlines" => ["cid", "due"],
+        "history" => [
+            "id",
+            "cid",
+            "version",
+            "at",
+            "performed",
+            "uid",
+            "department",
+            "author",
+            "title",
+            "description",
+            "changed",
+            "snapshot",
+        ],
+        "bookmarks" => ["uid", "cid"],
+        "handled" => ["uid", "token", "action", "cid", "at"],
+        "audit" => ["id", "at", "uid", "action", "target", "ok"],
+        "attempts" => ["subject", "at"],
+    ];
+    try {
+        if (
+            $db->query($full ? "PRAGMA integrity_check" : "PRAGMA quick_check")->fetchColumn() !== "ok" ||
+            $db->query("PRAGMA foreign_key_check")->fetch() !== false ||
+            (int) $db->query("PRAGMA user_version")->fetchColumn() !== 1
+        ) {
+            return false;
+        }
+        foreach ($schema as $table => $required) {
+            $cols = $db->query('PRAGMA table_info("' . $table . '")')->fetchAll(PDO::FETCH_COLUMN, 1);
+            if (array_diff($required, $cols)) {
+                return false;
+            }
+        }
+        return (int) $db->query("SELECT count(*) FROM catalog WHERE id=1")->fetchColumn() === 1 &&
+            (int) $db->query("SELECT count(*) FROM settings WHERE id=1")->fetchColumn() === 1 &&
+            (int) $db->query("SELECT count(*) FROM parties WHERE id IN (0,1)")->fetchColumn() === 2 &&
+            (int) $db->query("SELECT count(*) FROM members WHERE id=0")->fetchColumn() === 1 &&
+            (int) $db->query("SELECT count(*) FROM users WHERE role='管理者' AND active=1")->fetchColumn() >= 1;
+    } catch (Throwable) {
+        return false;
+    }
+}
 function sql(string $query, array $args = []): PDOStatement
 {
     global $db;

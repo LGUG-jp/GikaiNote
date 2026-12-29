@@ -16,17 +16,14 @@ if (array_diff(scandir(dataDir()), [".", ".."])) {
     fwrite(STDERR, "復元先には空の専用フォルダーを指定してください。\n");
     exit(1);
 }
-$db = new PDO("sqlite:" . $argv[1]);
-if (
-    $db->query("PRAGMA integrity_check")->fetchColumn() !== "ok" ||
-    $db->query("PRAGMA foreign_key_check")->fetch() ||
-    (int) $db->query("PRAGMA user_version")->fetchColumn() !== 1 ||
-    (int) $db
-        ->query(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('cases','users','history','audit','checks','links','requests','settings')",
-        )
-        ->fetchColumn() !== 8
-) {
+$ok = false;
+try {
+    $db = new PDO("sqlite:" . $argv[1]);
+    $ok = verifyDatabase($db, true);
+} catch (Throwable) {
+    $ok = false;
+}
+if (!$ok) {
     fwrite(STDERR, "復元元の形式・整合性を確認してください。\n");
     exit(1);
 }

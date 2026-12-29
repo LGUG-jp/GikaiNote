@@ -26,10 +26,12 @@ foreach ($checks as $name => $ok) {
     }
 }
 if (is_file(dbPath()) && !$error) {
-    $db = dbOpen();
-    $ok =
-        $db->query("PRAGMA quick_check")->fetchColumn() === "ok" &&
-        $db->query("PRAGMA foreign_key_check")->fetch() === false;
+    try {
+        $db = dbOpen();
+        $ok = verifyDatabase($db, false);
+    } catch (Throwable) {
+        $ok = false;
+    }
     echo ($ok ? "[OK] " : "[NG] ") . "DB 簡易整合性検査\n";
     if (!$ok) {
         $error = true;

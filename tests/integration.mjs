@@ -1,6 +1,6 @@
 // Node.js 20+, PHP 8.3+。一時ディレクトリ専用。既設のDBには接続しない。
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -47,13 +47,12 @@ async function start(dir) {
   }
   throw Error('PHPの起動に失敗しました。');
 }
-function client() {
-  let csrf = '',
-    cookie = '';
-  return async (op, data = {}, status = 200) => {
+function client(shared = null) {
+  const state = shared || { csrf: '', cookie: '' };
+  const fn = async (op, data = {}, status = 200) => {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'X-Gikai': '1', 'X-CSRF': csrf, 'Content-Type': 'application/json', cookie },
+      headers: { 'X-Gikai': '1', 'X-CSRF': state.csrf, 'Content-Type': 'application/json', cookie: state.cookie },
       body: JSON.stringify({ token: key(), ...data, op }),
     });
     const v = await response.json();
@@ -62,13 +61,15 @@ function client() {
       status,
       op + ' expected ' + status + ' actual ' + response.status + ' ' + (v.error || ''),
     );
-    csrf = v.csrf ?? csrf;
+    state.csrf = v.csrf ?? state.csrf;
     delete v.csrf;
     const raw = response.headers.get('set-cookie');
-    if (raw) cookie = raw.split(';')[0];
+    if (raw) state.cookie = raw.split(';')[0];
     checks++;
     return v;
   };
+  fn.state = state;
+  return fn;
 }
 const secrets = {};
 async function sign(id, pw) {
@@ -414,6 +415,61 @@ async function scenarios() {
   const unauthorized = await finance('view',paging);
   assert.equal(unauthorized.selected,undefined);
   assert.equal(unauthorized.selectedMatches,undefined);
+  // 過去実施日の進捗追記で最新の現状・印刷用現状を上書きしない (#2)。
+  let retroCase = await host('create', { title: '過去追記試験', meet, m, nd: next });
+  retroCase = await host('speech', { ...retroCase, index: 0, meet, m, party: 1, kind: '質問', q: '開館時間について', a: '検討します', explain: '不要', why: '一般質問' });
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '延長実施を決定', nd: tenDays, next: '周知を準備', performed: today });
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', note: '延長実施について協議中', performed: prev });
+  const afterRetro = await detail(host, retroCase.id);
+  assert.equal(afterRetro.summary, '延長実施を決定');
+  assert.equal(afterRetro.status, '対応中');
+  assert.equal(afterRetro.next, '周知を準備');
+  assert.equal(afterRetro.nd, tenDays);
+  assert.equal(afterRetro.last, today);
+  const retroPrint = await host('print', { rows: [{ ...retroCase, index: 0 }] });
+  assert.equal(retroPrint.records[0].c.summary, '延長実施を決定');
+  const retroHist = (await host('history', { id: retroCase.id })).history;
+  assert.equal(retroHist[0].title, '過去の経緯を追記');
+  assert.equal(retroHist[0].date, prev);
+  assert.equal(retroHist[0].at.slice(0, 10), today);
+  assert.equal(retroHist[0].text, '延長実施について協議中');
+  // 同日中の続報は通常どおり反映、過去日でも明示指定時は現在情報を更新。
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '延長実施の詳細を公表', nd: tenDays, next: '掲示を完了', performed: today });
+  assert.equal((await detail(host, retroCase.id)).summary, '延長実施の詳細を公表');
+  retroCase = await host('update', { ...retroCase, type: '進捗あり', status: '対応中', note: '明示的な過去日反映', nd: tenDays, next: '再確認する', performed: prev, updateCurrent: true });
+  const afterExplicit = await detail(host, retroCase.id);
+  assert.equal(afterExplicit.summary, '明示的な過去日反映');
+  assert.equal(afterExplicit.next, '再確認する');
+  assert.equal(afterExplicit.last, today);
+  // 共有セッションの非延長確認と2タブでの作業維持・無通信失効 (#6)。
+  const tabA = await sign('owner');
+  const tabB = client({ ...tabA.state });
+  const s1 = await tabA('session');
+  assert.equal(s1.signedIn, true);
+  assert.ok(s1.remaining > 0 && s1.remaining <= 1800);
+  await sleep(1100);
+  const s2 = await tabA('session');
+  assert.equal(s2.signedIn, true);
+  assert.ok(s2.remaining <= s1.remaining);
+  await tabB('star', { ...retroCase, on: true });
+  const s3 = await tabA('session');
+  assert.equal(s3.signedIn, true);
+  assert.ok(s3.remaining >= s2.remaining);
+  const sid = tabA.state.cookie.split('=')[1];
+  const sessFile = join(main, 'sessions', 'sess_' + sid);
+  const rawSess = readFileSync(sessFile, 'utf8');
+  writeFileSync(sessFile, rawSess.replace(/last\|i:\d+;/, 'last|i:' + (Math.floor(Date.now() / 1000) - 1805) + ';'));
+  const expired = await tabA('session');
+  assert.equal(expired.signedIn, false);
+  assert.equal(expired.remaining, 0);
+  await tabB('boot', {}, 419);
+  const longTab = await sign('owner');
+  const longSid = longTab.state.cookie.split('=')[1];
+  const longFile = join(main, 'sessions', 'sess_' + longSid);
+  writeFileSync(longFile, readFileSync(longFile, 'utf8').replace(/since\|i:\d+;/, 'since|i:' + (Math.floor(Date.now() / 1000) - 28805) + ';'));
+  const maxExpired = await longTab('session');
+  assert.equal(maxExpired.signedIn, false);
+  assert.equal(maxExpired.remaining, 0);
   const logs = await admin('admin');
   noPrivate(logs.audit);
   const invalidate = logs.users.find((x) => x.login === 'writer');
@@ -424,12 +480,40 @@ async function scenarios() {
   const beforeBackup = await detail(outside, id);
   const beforeHistory = await outside('history', { id });
   run(main, 'bin/backup.php', backup);
-  run(restore, 'bin/restore.php', join(backup, readdirSync(backup)[0]));
+  const backupFile = join(backup, readdirSync(backup)[0]);
+  // 必須テーブル・初期行・版が欠けたバックアップと空ファイルは復元・検査で拒否する (#9)。
+  const brokenCases = [
+    ['missing-handled', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DROP TABLE handled");', f)],
+    ['missing-catalog', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("DELETE FROM catalog");', f)],
+    ['wrong-version', (f) => run(main, '-r', '$db=new PDO("sqlite:".$argv[1]);$db->exec("PRAGMA user_version=2");', f)],
+    ['empty-file', (f) => writeFileSync(f, '')],
+  ];
+  for (const [label, corrupt] of brokenCases) {
+    const src = join(folder, 'bad-' + label + '.sqlite3');
+    const dst = join(folder, 'dst-' + label);
+    copyFileSync(backupFile, src);
+    corrupt(src);
+    const res = spawnSync(php, ['bin/restore.php', src], { env: env(dst), cwd: root, encoding: 'utf8' });
+    assert.notEqual(res.status, 0, label + ' restore should fail');
+    assert.equal(existsSync(join(dst, 'gikai.sqlite3')), false, label + ' should not write db');
+    const chkDir = join(folder, 'chk-' + label);
+    mkdirSync(chkDir);
+    copyFileSync(src, join(chkDir, 'gikai.sqlite3'));
+    const verify = run(chkDir, '-r', 'require "app/core.php"; try { echo verifyDatabase(dbOpen(), false) ? "OK" : "NG"; } catch (Throwable) { echo "NG"; }');
+    assert.equal(verify, 'NG', label + ' verifyDatabase should return false');
+  }
+  run(restore, 'bin/restore.php', backupFile);
+  assert.equal(run(restore, '-r', 'require "app/core.php"; echo verifyDatabase(dbOpen(), false) ? "OK" : "NG";'), 'OK');
+  const overwrite = spawnSync(php, ['bin/restore.php', backupFile], { env: env(restore), cwd: root, encoding: 'utf8' });
+  assert.notEqual(overwrite.status, 0);
   srv.kill();
   await start(restore);
   const restored = await sign('other');
   assert.deepEqual(await detail(restored, id), beforeBackup);
   assert.deepEqual(await restored('history', { id }), beforeHistory);
+  const restoredNew = await restored('create', { title: '復元後の新規登録試験', meet, m, nd: next });
+  await restored('update', { ...restoredNew, type: '変化なし', status: '仮登録', why: '確認待ち', nd: tenDays, next: '担当確認' });
+  assert.equal((await restored('history', { id: restoredNew.id })).history.length, 2);
   await (
     await sign('owner')
   )('detail', { id }, 404);
