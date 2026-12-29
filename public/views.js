@@ -167,9 +167,11 @@ function taskPanel(c) {
     )
   );
 }
-function taskCard(c, t, full = false) {
+function taskCard(c, t, context = 'detail') {
   const sender = department(t.sender) || '依頼元未確認';
-  const direction = mine(c) || planner() ? t.dept : sender + ' からの依頼';
+  const full = context !== 'detail';
+  const received = full ? context === 'in' : t.did === who.did;
+  const direction = received ? sender + ' からの依頼' : t.dept;
   const inherited = t.sender && t.sender !== c.did;
   let i = t.i,
     b = (act, l, cls = 'soft') => btn('task', l, '', cls, c.id + '|' + i + '|' + act);
@@ -280,7 +282,7 @@ function requestsPage() {
            taskCard(
              c,
              viewTasks(c).find((t) => t.i === c.seq),
-             true,
+             ui.req,
            ),
          )
          .join('')}</div>`

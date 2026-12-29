@@ -4,7 +4,11 @@ if (PHP_SAPI !== "cli") {
     exit();
 }
 require __DIR__ . "/../app/core.php";
-$apply = ($argv[1] ?? "") === "--apply" && $argc === 2;
+if ($argc > 2 || ($argc === 2 && $argv[1] !== "--apply")) {
+    fwrite(STDERR, "使い方   php bin/reconcile-checks.php [--apply]\n");
+    exit(1);
+}
+$apply = $argc === 2;
 $db = dbOpen();
 $count = atomic(function () use ($apply) {
     $missing = "SELECT DISTINCT m.term, c.dept FROM cases c

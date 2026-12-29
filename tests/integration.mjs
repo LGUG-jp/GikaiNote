@@ -1,5 +1,5 @@
 // Node.js 20+, PHP 8.3+。一時ディレクトリ専用。既設のDBには接続しない。
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -309,6 +309,14 @@ async function scenarios() {
   // 旧版の欠落を一時DBだけに再現し、確認済みの課を上書きしないことを検証。
   run(main, '-r', `require "app/core.php"; $db = dbOpen();
     sql("DELETE FROM checks WHERE term=? AND dept=?", [$argv[1], $argv[2]]);`, String(limited), String(other));
+  for (const args of [['--aply'], ['--apply', 'extra']]) {
+    const result = spawnSync(php, ['bin/reconcile-checks.php', ...args], {
+      cwd: root, env: env(main), encoding: 'utf8',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /使い方.*--apply/);
+    assert.equal(result.stdout, '');
+  }
   assert.match(run(main, 'bin/reconcile-checks.php'), /1件/);
   assert.deepEqual(await checksFor(outside), []);
   assert.match(run(main, 'bin/reconcile-checks.php', '--apply'), /1件/);
