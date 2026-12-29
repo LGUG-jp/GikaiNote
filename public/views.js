@@ -168,6 +168,9 @@ function taskPanel(c) {
   );
 }
 function taskCard(c, t, full = false) {
+  const sender = department(t.sender) || '依頼元未確認';
+  const direction = mine(c) || planner() ? t.dept : sender + ' からの依頼';
+  const inherited = t.sender && t.sender !== c.did;
   let i = t.i,
     b = (act, l, cls = 'soft') => btn('task', l, '', cls, c.id + '|' + i + '|' + act);
   let actions = '';
@@ -182,7 +185,7 @@ function taskCard(c, t, full = false) {
         (t.state === '未引受' ? b('take', '引き受ける', 'btn') : b('reply', '回答を記録', 'btn')) +
         b('return', '差し戻す', 'bare');
   }
-  return `<article class="entry ${needsReply(t) && t.due < today ? 'alerted' : ''}">${full ? btn('jumpTask', c.title, '', 'linkbtn', c.id) : ''}<div class="between"><h3>${mine(c) || planner() ? esc(t.dept) : esc(c.dept) + ' からの依頼'}</h3>${tag(t.state, t.state === '未引受' ? 'gold' : taskOpen(t) ? 'sky' : 'mint')}</div><p>${esc(t.job)}</p><div class="sub ${needsReply(t) && t.due < today ? 'danger' : ''}">回答期限　${day(t.due, true)}${needsReply(t) && t.due < today ? '（超過）' : ''}　${esc(t.person || '担当未定')}</div>${t.reply ? `<p class="msg">${esc(t.reply)}</p>` : ''}${actions ? `<div class="row wrap">${actions}</div>` : ''}${t.reason ? sub('理由　' + t.reason) : ''}${t.confirmedBy ? sub('確認者　' + t.confirmedBy) : ''}</article>`;
+  return `<article class="entry ${needsReply(t) && t.due < today ? 'alerted' : ''}">${full ? btn('jumpTask', c.title, '', 'linkbtn', c.id) : ''}<div class="between"><h3>${esc(direction)}</h3>${tag(t.state, t.state === '未引受' ? 'gold' : taskOpen(t) ? 'sky' : 'mint')}</div>${inherited ? sub('依頼時の依頼元　' + sender + '　／　現在の主担当課　' + c.dept) : ''}<p>${esc(t.job)}</p><div class="sub ${needsReply(t) && t.due < today ? 'danger' : ''}">回答期限　${day(t.due, true)}${needsReply(t) && t.due < today ? '（超過）' : ''}　${esc(t.person || '担当未定')}</div>${t.reply ? `<p class="msg">${esc(t.reply)}</p>` : ''}${actions ? `<div class="row wrap">${actions}</div>` : ''}${t.reason ? sub('理由　' + t.reason) : ''}${t.confirmedBy ? sub('確認者　' + t.confirmedBy) : ''}</article>`;
 }
 function detailRefresh() {
   if (!$('.detail')) return;
@@ -252,6 +255,10 @@ function transferLine(c) {
 function requestsPage() {
   const incoming = ui.req === 'in';
   const transfers = (board.transfers || []).filter((c) => (incoming ? !mine(c) : mine(c)));
+  const pending = board.pending + transfers.length;
+  const breakdown = transfers.length
+    ? sub('所管替えの引受待ち ' + transfers.length + '件　／　通常の依頼の未完了 ' + board.pending + '件')
+    : '';
   return (
     heading(
       '依頼・回答',
@@ -264,8 +271,8 @@ function requestsPage() {
         ui.req,
       ),
     ) +
-    `<section class="panel"><div class="panelTop"><h2>${esc(who.dept)}　${incoming ? '受けた依頼' : '出した依頼'}</h2>${tag('未完了 ' + board.pending + '件')}</div>
- <div class="scroll pagebody" style="padding-top:6px">${transfers.map((c) => `<article class="entry">${btn('jump', c.title, '', 'linkbtn', c.id)}${transferLine(c)}</article>`).join('')}
+    `<section class="panel"><div class="panelTop"><h2>${esc(who.dept)}　${incoming ? '受けた依頼' : '出した依頼'}</h2>${tag('未完了 ' + pending + '件')}</div>
+ <div class="scroll pagebody" style="padding-top:6px">${breakdown}${transfers.map((c) => `<article class="entry">${btn('jump', c.title, '', 'linkbtn', c.id)}${transferLine(c)}</article>`).join('')}
  ${
    board.items.length
      ? `<div class="agenda">${board.items
@@ -277,7 +284,7 @@ function requestsPage() {
            ),
          )
          .join('')}</div>`
-     : empty('表示する依頼はありません', '現在の所属課に該当する依頼はありません。', 'inbox')
+     : transfers.length ? '' : empty('表示する依頼はありません', '現在の所属課に該当する依頼はありません。', 'inbox')
  }</div>${pager()}</section>`
   );
 }

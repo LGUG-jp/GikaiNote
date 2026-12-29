@@ -17,6 +17,6 @@ header('Referrer-Policy: no-referrer');
 <header id="header"></header><aside id="sidebar"></aside><div id="scrim" data-act="menu"></div><main id="main"></main>
 <dialog id="dialog"></dialog><div id="popup" hidden></div><div id="toast" role="status" aria-live="polite" hidden></div><section id="paper"></section>
 <?php foreach(['icons','core','views','forms','office','app'] as $name): ?>
-<script src="<?=$name?>.js?v=2"></script>
+<script src="<?=$name?>.js?v=3"></script>
 <?php endforeach; ?>
 </body></html>

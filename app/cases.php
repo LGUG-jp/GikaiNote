@@ -106,10 +106,11 @@ function resetChecks(array $c): void
 {
     foreach (array_unique(array_column($c["events"], "meet")) as $m) {
         $term = val("SELECT term FROM meetings WHERE id=?", [$m]);
-        sql("UPDATE checks SET value='未確認',at=NULL,by=NULL,version=version+1 WHERE term=? AND dept=?", [
-            $term,
-            $c["did"],
-        ]);
+        sql(
+            "INSERT INTO checks(term,dept) VALUES(?,?)
+             ON CONFLICT(term,dept) DO UPDATE SET value='未確認',at=NULL,by=NULL,version=version+1",
+            [$term, $c["did"]],
+        );
     }
 }
 function saveCase(
