@@ -374,6 +374,14 @@ function emptyFollowup(): array
         "promises" => [],
     ];
 }
+// 約束の表記・根拠の訂正は履歴に残し、停滞判定には使わない。
+function promiseProgress(array $promises): array
+{
+    return array_map(
+        static fn(array $p) => [$p["type"], $p["due"], $p["fulfilled"], $p["doneOn"]],
+        $promises,
+    );
+}
 function recordSpeech(array $p, array &$c): array
 {
     $i = num($p["index"] ?? count($c["events"]));
@@ -431,7 +439,8 @@ function recordSpeech(array $p, array &$c): array
     if (!$old || $old["meet"] !== $e["meet"]) {
         resetChecks($c);
     }
-    $real = !$old || !$old["q"] || $old["explain"] !== $e["explain"] || $old["promises"] != $e["promises"];
+    $real = !$old || !$old["q"] || $old["explain"] !== $e["explain"]
+        || promiseProgress($old["promises"]) !== promiseProgress($e["promises"]);
     return saveCase(
         $c,
         $old ? "発言・説明を更新" : "発言を追加",

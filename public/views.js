@@ -121,7 +121,8 @@ function detail() {
  <div class="detailfoot">${edit ? btn('request', '他課に依頼', 'inbox', 'outline') + btn('update', '進捗を記録', 'edit', 'btn') : !active(c) && mine(c) && manager() ? btn('reopen', '案件を再開', 'history', 'btn') : !mine(c) && !planner() ? (ui.tab === 'tasks' ? btn('nav', '依頼・回答へ', 'inbox', 'outline', 'requests') : btn('tab', '自課への依頼を確認', 'inbox', 'btn', 'tasks')) : btn('print', '説明用に印刷', 'print', 'outline')}</div>`;
 }
 function overview(c) {
-  const e = c.events[0],
+  const records = recentStatements(c),
+    e = records[0].event,
     ds = deadlines(c),
     d = ds[0],
     isDue = d?.date < today;
@@ -140,7 +141,7 @@ function overview(c) {
     first +
     (c.status === '保留' && mine(c) ? block('保留の理由と再開条件', c.hold + ' ／ ' + c.resume, 'time') : '') +
     block('現在の状況', c.summary || '進捗はまだ記録されていません。') +
-    `<section class="block"><div class="between"><span class="label">${icon('chat', 17)}答弁の要旨</span><button class="linkbtn" data-act="tab" data-v="voices">${c.events.length}件の発言</button></div><p class="progressline">${esc(e.a || (e.q ? '答弁なし　' + e.q : '発言内容を確認中'))}</p><div class="sub" style="margin-top:7px">${esc(memberName(e))}　${esc(meetingName(e.meet))}</div></section>` +
+    `<section class="block"><div class="between"><span class="label">${icon('chat', 17)}直近の会議の答弁${records[1]?.held === records[0].held ? "（同日複数）" : ""}</span><button class="linkbtn" data-act="tab" data-v="voices">${c.events.length}件の発言</button></div><p class="progressline">${esc(e.a || (e.q ? '答弁なし　' + e.q : '発言内容を確認中'))}</p><div class="sub" style="margin-top:7px">${esc(memberName(e))}　${esc(meetingName(e.meet, true))}</div></section>` +
     (c.decision && active(c) ? block('決まったこと', c.decision) : '') +
     (c.reason && mine(c) ? block('判断の理由', c.reason) : '') +
     (active(c) && c.problem ? block('未解決のこと', c.problem) : '') +
