@@ -32,7 +32,6 @@ async function user(i) {
     return d;
   }
   await call('session');
-  await call('login', { login: 'user' + i, password });
   return call;
 }
 async function load() {

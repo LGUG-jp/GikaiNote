@@ -14,7 +14,7 @@ $count = atomic(function () use ($apply) {
     $missing = "SELECT DISTINCT m.term, c.dept FROM cases c
         JOIN links l ON l.cid=c.id JOIN meetings m ON m.id=l.meet
         LEFT JOIN checks k ON k.term=m.term AND k.dept=c.dept
-        WHERE c.status!='取消' AND k.term IS NULL";
+        WHERE c.dept>0 AND c.status!='取消' AND k.term IS NULL";
     $count = (int) val("SELECT COUNT(*) FROM ($missing)");
     if ($apply && $count) {
         sql("INSERT INTO checks(term,dept) $missing");

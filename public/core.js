@@ -37,7 +37,7 @@ const menus = [
   ['members', 'group', '議員・会派'],
   ['saved', 'mark', 'ブックマーク'],
   ['audit', 'review', '会期の点検'],
-  ['handoff', 'swap', '引き継ぎ'],
+
 ];
 const cats = [
   ['open', '未終結', 'sky'],
@@ -159,26 +159,36 @@ function showPart(id, on) {
   el.querySelectorAll('input,textarea,select').forEach((e) => (e.disabled = !on));
 }
 
-let who,
-  meta = {},
+let meta = {},
   ui = {},
   board = {},
   today,
   csrf = '',
   seq = 0,
-  idle,
-  idleGen = 0,
   timer,
   formAction,
   lastFocus,
   busy = false,
   requestKey = '',
   historySeq = 0;
-const manager = () => who.role === '管理職',
-  planner = () => who.role === '取りまとめ',
-  admin = () => who.role === '管理者';
-const mine = (c) => c.did === who.did && !planner() && !admin();
-const viewTasks = (c) => (planner() ? [] : c.tasks.map((t, i) => ({ i, ...t })));
+const viewTasks = c => c.tasks.map((t,i)=>({i,...t}));
+const localKey = key => 'gikai:'+location.pathname+':'+key;
+function preference(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(localKey(key))) ?? fallback; }
+  catch { return fallback; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(localKey(key), JSON.stringify(value)); }
+  catch { toast('このブラウザには設定を保存できません。'); }
+}
+function stars() {
+  const ids = preference('stars', []);
+  return Array.isArray(ids) ? ids.filter(id=>Number.isSafeInteger(id) && id>0 && id<1e10) : [];
+}
+function scopePicker(requests = false) {
+  const items = requests ? [[0,'全庁']] : [['all','全庁'],[0,'担当課未定']];
+  return `<select class="inlineSelect" style="max-width:36vw" id="${requests?'requestDept':'scope'}" aria-label="課で絞り込み">${options([...items,...pairs(meta.departments)],requests?ui.requestDept:ui.scope)}</select>`;
+}
 const findCase = (id) => [...board.items, ...(board.transfers || []), board.selected].find((c) => c?.id === +id);
 const current = () => findCase(ui.selected);
 const memberName = (e) => (e.m ? e.member + ' 議員' : '発言者を確認中');
@@ -196,7 +206,6 @@ function recentStatements(c) {
     .sort((a, b) => b.held.localeCompare(a.held));
 }
 const pairs = (list) => list.map((x) => [x.id, x.name]);
-const officerList = () => meta.users.map((x) => [x.id, x.name + '　(' + x.login + ')']);
 const meetingOptions = () => meta.meetings.map((m) => [m.id, meetingName(m.id)]);
 const fiscal = (d) => Number(d.slice(0, 4)) - (Number(d.slice(5, 7)) < 4 ? 1 : 0);
 const ref = (c) => ({ id: c.id, version: c.version });
@@ -224,20 +233,16 @@ function flags(c) {
   if (c.tasks.some((t) => ['回答済', '差戻し'].includes(t.state))) f.push('arrived');
   if (add(c.last, 30) <= today && (c.status !== '保留' || c.nd <= today)) f.push('stale');
   if (c.status === '仮登録' || c.events.some((e) => !e.m)) f.push('draft');
-  if ((mine(c) && !c.uid) || c.unassigned) f.push('unassigned');
+  if (!c.did) f.push('unassigned');
   return f;
 }
 const token = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 function showError(e) {
-  if (e.status === 401 || e.status === 419) {
-    gate(e.message);
-    return;
-  }
   if (dlg.open && $('#err')) {
     err(e.message);
     if (e.status === 409)
-      $('#err').insertAdjacentHTML('beforeend', btn('reload', '最新の状態を取得', 'rewind', 'bare'));
+      $('#err').insertAdjacentHTML('beforeend', '<a href="./" target="_blank" rel="noopener">別タブで最新の台帳を確認</a>');
   } else toast(e.message);
 }
 async function api(op, args = {}) {
@@ -258,98 +263,14 @@ async function api(op, args = {}) {
     e.status = response.status;
     throw e;
   }
-  if (op === 'logout') {
-    ++idleGen;
-    clearTimeout(idle);
-  }
-  else if (op !== 'session') scheduleIdle(1800000);
   return d;
-}
-function scheduleIdle(ms = 1800000) {
-  const gen = ++idleGen;
-  clearTimeout(idle);
-  idle = setTimeout(async () => {
-    try {
-      const d = await api('session');
-      if (gen !== idleGen) return;
-      if (d.signedIn && d.remaining > 0) {
-        scheduleIdle(Math.max(1000, d.remaining * 1000));
-        return;
-      }
-      gate('一定時間操作がなかったためログアウトしました。');
-    } catch (e) {
-      if (gen !== idleGen) return;
-      if (e && (e.status === 401 || e.status === 419)) {
-        gate(e.message || '一定時間操作がなかったためログアウトしました。');
-        return;
-      }
-      scheduleIdle(60000);
-    }
-  }, ms);
-}
-function gate(msg = '', change = false) {
-  ++seq;
-  ++idleGen;
-  clearTimeout(idle);
-  titleObserver.disconnect();
-  closeModal();
-  document.body.className = 'locked';
-  for (const id of ['#main', '#sidebar', '#header', '#dialog', '#paper', '#popup', '#toast'])
-    $(id).replaceChildren();
-  $('#toast').hidden = true;
-  hidePopup();
-  board = {};
-  meta = {};
-  ui = {};
-  who = null;
-  formAction = null;
-  lastFocus = null;
-  $('#gate').innerHTML = `<section class="signin"><div class="gatehead">${logo}議会ノート</div>
- <div class="city">${town}</div><h1>${change ? 'パスワードの設定' : 'ログイン'}</h1>
- <p class="sub">${change ? 'ログインに使った初回パスワードをもう一度入力し、新しいパスワードを設定します。' : '議会後の懸案事項を記録し、次の対応を確認できます。'}</p>
- <form id="auth" class="stack">${change ? passFields(true) : field('login', 'ログインID', '<input class="input" name="login" autocomplete="username" required maxlength="48">') + passwordInput('password', 'パスワード')}
- <div id="failure" role="alert" class="danger">${esc(msg)}</div><button class="btn" type="submit">${change ? '変更してはじめる' : 'ログイン'}${icon('right')}</button>
- ${change ? btn('logout', 'ログイン画面に戻る') : ''}</form></section>`;
-  $('#auth').onsubmit = async (ev) => {
-    ev.preventDefault();
-    const form = ev.currentTarget,
-      submit = form.querySelector('[type="submit"]');
-    submit.disabled = true;
-    try {
-      if (!csrf) await api('session');
-      const o = Object.fromEntries(new FormData(form));
-      if (change && o.password !== o.confirm) throw new Error('新しいパスワードが一致しません。');
-      const d = await api(change ? 'password' : 'login', o);
-      if (d.user.mustChange) gate('', true);
-      else await boot();
-    } catch (e) {
-      $('#failure').textContent = e.message;
-      submit.disabled = false;
-    }
-  };
-}
-function passwordInput(name, title, newPw = false) {
-  return field(
-    name,
-    title,
-    `<input class="input" name="${name}" type="password" required autocomplete="${newPw ? 'new-password' : 'current-password'}" ${newPw ? 'minlength="12"' : ''} maxlength="72">`,
-  );
-}
-function passFields(firstLogin = false) {
-  return (
-    passwordInput('current', firstLogin ? '初回パスワード' : '現在のパスワード') +
-    passwordInput('password', '新しいパスワード（12文字以上・72バイト以内）', true) +
-    passwordInput('confirm', '新しいパスワードを再入力', true)
-  );
 }
 async function boot() {
   meta = await api('boot');
-  who = meta.user;
   today = meta.today;
-  if (who.mustChange) return gate('', true);
   ui = {
-    page: admin() ? 'manage' : 'home',
-    scope: 'dept',
+    page: 'home', requestDept: 0,
+    scope: preference('scope','all'),
     selected: null,
     tab: 'info',
     cat: 'focus',
@@ -360,26 +281,17 @@ async function boot() {
     req: 'in',
     session: meta.terms[0]?.id || 0,
     inspect: false,
-    owner: '',
     groupView: 'member',
     sort: 'near',
     offset: 0,
-    section: 'start',
   };
+  if (ui.scope !== '0' && !department(ui.scope)) ui.scope='all';
   await loadView();
-  if (!who) return;
   document.body.classList.remove('locked');
   $('#gate').replaceChildren();
 }
 async function loadView(opts = {}) {
   const ticket = opts.ticket ?? ++seq;
-  if (admin()) {
-    const data = await api('admin');
-    if (ticket !== seq) return;
-    Object.assign(meta, data);
-    managePage();
-    return;
-  }
   const params = { ...ui };
   // 検索結果が確定するまで、表示中の案件と操作対象を一致させておく。
   const searching = opts.search !== undefined;
@@ -388,7 +300,7 @@ async function loadView(opts = {}) {
     Object.assign(params, { q: opts.search, inside: false, keep: false, offset: 0, tab: 'info' });
   }
   if (!opts.keep && !opts.jump) params.selected = null;
-  const data = await api('view', params);
+  const data = await api('view', params.page === 'saved' ? {...params, stars: stars()} : params);
   if (ticket !== seq) return;
   if (data.catalog !== meta.catalog) {
     const fresh = await api('boot');
@@ -398,16 +310,18 @@ async function loadView(opts = {}) {
   if (searching) ui = params;
   if (!ui.session && meta.terms[0]) {
     ui.session = meta.terms[0].id;
-    // 会期がないままログインした職員が、最初の会期を点検する場合は対象課も取り直す。
     if (ui.page === 'audit' && !ui.inspect) return loadView(opts);
   }
   today = data.today;
   board = data;
+  const saved = new Set(stars());
+  board.savedCount = saved.size;
+  for (const item of [...board.items,board.selected]) if (item) item.star = saved.has(item.id);
   ui.offset = data.offset;
   if (opts.jump && ui.selected && !findCase(ui.selected)) {
     ui.selected = null;
     ui.inside = false;
-    toast('案件の表示権限を確認してください。');
+    toast('案件が見つかりません。');
   }
   ui.keep = !!(opts.keep && board.selected);
   if (!findCase(ui.selected) && ['home', 'cases', 'saved'].includes(ui.page)) {
@@ -479,7 +393,7 @@ dlg.addEventListener('submit', async (ev) => {
   const o = Object.fromEntries(
     Array.from(new FormData(form), ([k, v]) => [
       k,
-      ['current', 'confirm', 'password'].includes(k) ? String(v) : String(v).trim(),
+      String(v).trim(),
     ]),
   );
   for (const el of form.querySelectorAll('[required]'))

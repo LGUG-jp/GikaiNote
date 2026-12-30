@@ -1,14 +1,9 @@
 <?php
 declare(strict_types=1);
 date_default_timezone_set("Asia/Tokyo");
-const ADMIN = "管理者",
-    LEAD = "管理職",
-    STAFF = "担当者",
-    PLAN = "取りまとめ";
 const PER_PAGE = 40;
 const OPEN_STATES = ["仮登録", "対応中", "保留"];
 const IDLE_LIMIT = 1800;
-const SESSION_LIMIT = 28800;
 function dataDir(): string
 {
     $dir = getenv("GIKAI_DATA") ?: dirname(__DIR__) . "/data";
@@ -39,6 +34,9 @@ function dbOpen(bool $create = false): PDO
     $db->exec(
         "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY",
     );
+    if (!$create && (int)$db->query("PRAGMA user_version")->fetchColumn() !== 2) {
+        fail("旧版のデータです。共有範囲を確認して移行してください。", 503);
+    }
     return $db;
 }
 function verifyDatabase(PDO $db, bool $full = false): bool
@@ -46,12 +44,6 @@ function verifyDatabase(PDO $db, bool $full = false): bool
     $schema = [
         "catalog" => [["id", "version"], ["id"], [], []],
         "departments" => [["id", "name"], ["id"], [["name"]], []],
-        "users" => [
-            ["id", "login", "name", "role", "dept", "scope", "active", "hash", "must_change", "version"],
-            ["id"],
-            [["login"]],
-            [[["dept"], "departments", ["id"]]],
-        ],
         "parties" => [["id", "name"], ["id"], [["name"]], []],
         "members" => [["id", "name", "party", "version"], ["id"], [], [[["party"], "parties", ["id"]]]],
         "terms" => [["id", "name", "due", "version"], ["id"], [["name"]], []],
@@ -93,7 +85,6 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             [],
             [
                 [["dept"], "departments", ["id"]],
-                [["owner"], "users", ["id"]],
                 [["dest"], "departments", ["id"]],
             ],
         ],
@@ -117,7 +108,6 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             [
                 [["cid"], "cases", ["id"]],
                 [["dept"], "departments", ["id"]],
-                [["person"], "users", ["id"]],
             ],
         ],
         "deadlines" => [["cid", "due"], [], [], [[["cid"], "cases", ["id"]]]],
@@ -128,7 +118,6 @@ function verifyDatabase(PDO $db, bool $full = false): bool
                 "version",
                 "at",
                 "performed",
-                "uid",
                 "department",
                 "author",
                 "title",
@@ -138,23 +127,16 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ],
             ["id"],
             [["cid", "version"]],
-            [[["cid"], "cases", ["id"]], [["uid"], "users", ["id"]]],
+            [[["cid"], "cases", ["id"]]],
         ],
-        "bookmarks" => [
-            ["uid", "cid"],
-            ["uid", "cid"],
-            [["uid", "cid"]],
-            [[["uid"], "users", ["id"]], [["cid"], "cases", ["id"]]],
-        ],
-        "handled" => [["uid", "token", "action", "cid", "at"], ["uid", "token"], [["uid", "token"]], []],
-        "audit" => [["id", "at", "uid", "action", "target", "ok"], ["id"], [], []],
-        "attempts" => [["subject", "at"], [], [], []],
+        "handled" => [["token", "action", "cid", "at"], ["token"], [["token"]], []],
+        "audit" => [["id", "at", "action", "target", "ok"], ["id"], [], []],
     ];
     try {
         if (
             $db->query($full ? "PRAGMA integrity_check" : "PRAGMA quick_check")->fetchColumn() !== "ok" ||
             $db->query("PRAGMA foreign_key_check")->fetch() !== false ||
-            (int) $db->query("PRAGMA user_version")->fetchColumn() !== 1
+            (int) $db->query("PRAGMA user_version")->fetchColumn() !== 2
         ) {
             return false;
         }
@@ -233,8 +215,8 @@ function verifyDatabase(PDO $db, bool $full = false): bool
         return (int) $db->query("SELECT count(*) FROM catalog WHERE id=1")->fetchColumn() === 1 &&
             (int) $db->query("SELECT count(*) FROM settings WHERE id=1")->fetchColumn() === 1 &&
             (int) $db->query("SELECT count(*) FROM parties WHERE id IN (0,1)")->fetchColumn() === 2 &&
-            (int) $db->query("SELECT count(*) FROM members WHERE id=0")->fetchColumn() === 1 &&
-            (int) $db->query("SELECT count(*) FROM users WHERE role='管理者' AND active=1")->fetchColumn() >= 1;
+            (int) $db->query("SELECT count(*) FROM departments WHERE id=0")->fetchColumn() === 1 &&
+            (int) $db->query("SELECT count(*) FROM members WHERE id=0")->fetchColumn() === 1;
     } catch (Throwable) {
         return false;
     }
@@ -381,56 +363,12 @@ function dept(int $id): string
     valid((bool) $d, "対象課を選択してください。");
     return $d;
 }
-function isManager(): bool
+function audit(string $action, string|int $target = "", bool $ok = true): void
 {
-    global $u;
-    return $u["role"] === LEAD;
-}
-function isPlanner(): bool
-{
-    global $u;
-    return $u["role"] === PLAN;
-}
-function worker(): bool
-{
-    global $u;
-    return in_array($u["role"], [STAFF, LEAD], true);
-}
-function ownerOf(array $c): bool
-{
-    global $u;
-    return worker() && $u["dept"] === $c["did"];
-}
-function person(int $uid, int $did): string
-{
-    $user = one("SELECT * FROM users WHERE id=? AND active=1 AND dept=?", [$uid, $did]);
-    valid(
-        $user !== null && in_array($user["role"], [LEAD, STAFF], true),
-        "有効な自課の担当者を選択してください。",
-    );
-    return $user["name"];
-}
-function audit(string $action, string|int $target = "", bool $ok = true, ?int $actor = null): void
-{
-    global $u;
-    sql("INSERT INTO audit(at,uid,action,target,ok) VALUES(?,?,?,?,?)", [
+    sql("INSERT INTO audit(at,action,target,ok) VALUES(?,?,?,?)", [
         stamp(),
-        $actor ?? ($u["id"] ?? null),
         $action,
         (string) $target,
         (int) $ok,
     ]);
-}
-function newPassword(): string
-{
-    return bin2hex(random_bytes(10));
-}
-function adminAccount(): string
-{
-    $pw = newPassword();
-    sql("INSERT INTO users(login,name,role,hash) VALUES('admin','システム管理者',?,?)", [
-        ADMIN,
-        password_hash($pw, PASSWORD_DEFAULT),
-    ]);
-    return $pw;
 }

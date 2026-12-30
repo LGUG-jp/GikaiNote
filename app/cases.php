@@ -33,25 +33,7 @@ function outstanding(array $c): bool
 }
 function canSee(array $c): bool
 {
-    global $u;
-    if ($c["status"] === "取消") {
-        return false;
-    }
-    if (isPlanner()) {
-        return in_array($c["did"], dec($u["scope"]), true);
-    }
-    if (!worker()) {
-        return false;
-    }
-    if (ownerOf($c) || ($c["dest"] === $u["dept"] && isManager())) {
-        return true;
-    }
-    foreach ($c["tasks"] as $t) {
-        if ($t["did"] === $u["dept"] && $t["state"] !== "取消") {
-            return true;
-        }
-    }
-    return false;
+    return $c["status"] !== "取消";
 }
 function loadCase(int $id, ?int $version = null): array
 {
@@ -59,14 +41,11 @@ function loadCase(int $id, ?int $version = null): array
     $c = $body ? dec($body) : null;
     must($c && canSee($c), "この案件は表示できません。", 404);
     if ($version !== null && $version !== $c["version"]) {
-        $diff = "";
-        if (ownerOf($c)) {
-            $fields = [];
-            foreach (rows("SELECT changed FROM history WHERE cid=? AND version>?", [$id, $version]) as $r) {
-                $fields = array_merge($fields, dec($r["changed"]));
-            }
-            $diff = "変更項目　" . implode("、", array_unique($fields));
+        $fields = [];
+        foreach (rows("SELECT changed FROM history WHERE cid=? AND version>?", [$id, $version]) as $r) {
+            $fields = array_merge($fields, dec($r["changed"]));
         }
+        $diff = "変更項目　" . implode("、", array_unique($fields));
         fail(
             "別の更新がありました（第{$version}版 → 第{$c["version"]}版）。" .
                 $diff .
@@ -81,7 +60,7 @@ function dictionary(): array
     return [
         "title" => "件名",
         "did" => "主担当課",
-        "uid" => "担当者",
+        "owner" => "担当者",
         "status" => "状態",
         "events" => "発言・答弁",
         "tasks" => "依頼・回答",
@@ -92,7 +71,7 @@ function dictionary(): array
         "problem" => "残課題",
         "reason" => "判断理由",
         "summary" => "現状",
-        "memo" => "課内メモ",
+        "memo" => "共有メモ",
         "checked" => "点検",
         "dest" => "所管替え",
         "result" => "結果",
@@ -104,6 +83,7 @@ function dictionary(): array
 }
 function resetChecks(array $c): void
 {
+    if (!$c["did"]) return;
     foreach (array_unique(array_column($c["events"], "meet")) as $m) {
         $term = val("SELECT term FROM meetings WHERE id=?", [$m]);
         sql(
@@ -121,14 +101,12 @@ function saveCase(
     bool $review = false,
     string $performed = "",
 ): array {
-    global $u;
     $id = $c["id"];
     $old = dec(val("SELECT body FROM cases WHERE id=?", [$id]) ?: "{}");
     $c["version"]++;
     $c["stamp"] = stamp();
     if (!$review) {
         $c["checked"] = "";
-        $c["checkBy"] = "";
     }
     if ($progress) {
         $c["last"] = max($c["last"], $performed ?: today());
@@ -200,7 +178,7 @@ function saveCase(
             $id,
             $i,
             $t["did"],
-            $t["uid"] ?: null,
+            $t["person"] ?: null,
             $t["state"],
             $t["due"],
             normal($t["dept"] . $t["job"] . $t["reply"]),
@@ -216,7 +194,7 @@ function saveCase(
         [
             $c["version"],
             $c["did"],
-            $c["uid"] ?: null,
+            $c["owner"] === "" ? null : $c["owner"],
             $c["dest"] ?: null,
             $c["status"],
             $c["nd"],
@@ -235,15 +213,13 @@ function saveCase(
         ],
     );
     sql(
-        "INSERT INTO history(cid,version,at,performed,uid,department,author,title,description,changed,snapshot) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO history(cid,version,at,performed,department,author,title,description,changed,snapshot) VALUES(?,?,?,?,?,?,?,?,?,?)",
         [
             $id,
             $c["version"],
             $c["stamp"],
             $performed ?: today(),
-            $u["id"],
-            $u["dept"] ? dept($u["dept"]) : "",
-            $u["name"],
+            $c["dept"], "",
             $title,
             $text,
             enc($changes),
@@ -251,79 +227,6 @@ function saveCase(
         ],
     );
     return ["id" => $id, "version" => $c["version"]];
-}
-function project(array $c): array
-{
-    global $u;
-    must(canSee($c));
-    if (ownerOf($c)) {
-        return $c;
-    }
-    // 共有範囲は許可リストで構成。担当課用の本文、原資料、履歴は送信しない。
-    $r = array_intersect_key(
-        $c,
-        array_flip([
-            "id",
-            "version",
-            "did",
-            "dept",
-            "title",
-            "icon",
-            "status",
-            "summary",
-            "decision",
-            "problem",
-            "next",
-            "nd",
-            "limit",
-            "last",
-            "closed",
-            "result",
-        ]),
-    );
-    $r["events"] = [];
-    foreach ($c["events"] as $e) {
-        $v = array_intersect_key(
-            $e,
-            array_flip([
-                "sid",
-                "meet",
-                "m",
-                "member",
-                "party",
-                "partyName",
-                "kind",
-                "q",
-                "a",
-                "speaker",
-                "explain",
-                "exDate",
-                "verified",
-            ]),
-        );
-        $v["promises"] = array_map(
-            fn($p) => array_intersect_key($p, array_flip(["type", "due", "fulfilled"])),
-            $e["promises"],
-        );
-        $r["events"][] = $v;
-    }
-    $r["tasks"] = [];
-    foreach ($c["tasks"] as $i => $t) {
-        if (isPlanner()) {
-            $r["tasks"][] = ["i" => $i, "dept" => $t["dept"], "due" => $t["due"], "state" => $t["state"]];
-        } elseif ($t["did"] === $u["dept"] && $t["state"] !== "取消") {
-            $r["tasks"][] = $t + ["i" => $i];
-        }
-    }
-    if (isPlanner()) {
-        $r["checked"] = $c["checked"];
-        $r["unassigned"] = !$c["uid"];
-    }
-    if (isManager() && $c["dest"] === $u["dept"]) {
-        $r["dest"] = $c["dest"];
-        $r["transferReason"] = $c["transferReason"];
-    }
-    return $r;
 }
 function statement(array $p, ?array $old = null, bool $draft = false): array
 {
@@ -459,12 +362,10 @@ function recordSpeech(array $p, array &$c): array
 }
 function createCase(array $p): array
 {
-    global $u;
-    must(worker());
-    $uid = idOf($p + ["uid" => $u["id"]], "uid");
+    $did = num($p["dept"] ?? 0);
+    $p += ["m" => 0];
     if (isset($p["sourceId"])) {
         $source = loadCase(idOf($p, "sourceId"), idOf($p, "sourceVersion"));
-        must(ownerOf($source));
         $e = $source["events"][idOf($p, "index")] ?? null;
         valid($e !== null && $e["q"] !== "");
         $event =
@@ -489,10 +390,9 @@ function createCase(array $p): array
         "version" => 0,
         "title" => $title,
         "icon" => $icon,
-        "did" => $u["dept"],
-        "dept" => dept($u["dept"]),
-        "uid" => $uid,
-        "owner" => person($uid, $u["dept"]),
+        "did" => $did,
+        "dept" => dept($did),
+        "owner" => txt($p, "owner", false, 70),
         "status" => "仮登録",
         "created" => today(),
         "last" => today(),

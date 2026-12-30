@@ -2,12 +2,12 @@
 declare(strict_types=1);
 function progress(array $p, array &$c): array
 {
-    $type = pick($p, "type", ["進捗あり", "変化なし", "課内メモのみ"]);
+    $type = pick($p, "type", ["進捗あり", "変化なし", "共有メモのみ"]);
     if (array_key_exists("memo", $p)) {
         $c["memo"] = note($p, "memo", false);
     }
-    if ($type === "課内メモのみ") {
-        return saveCase($c, "課内メモを更新", "課内限定の内容を更新しました。", false);
+    if ($type === "共有メモのみ") {
+        return saveCase($c, "共有メモを更新", "共有メモを更新しました。", false);
     }
     $when = dt($p + ["performed" => today()], "performed", true, -1);
     $real = $type === "進捗あり";
@@ -49,17 +49,12 @@ function progress(array $p, array &$c): array
         $c["nd"];
     return saveCase($c, $real ? "進捗を記録" : "状況を確認（変化なし）", $text, $real, false, $when);
 }
-function requireReceiver(int $did): void
-{
-    valid(hasReceiver($did), "依頼先に有効な担当者・管理職がいません。管理者に利用者の登録を依頼してください。");
-}
 function requestWork(array $p, array &$c): array
 {
-    global $u;
     $did = idOf($p, "dept");
     valid($did !== $c["did"] && $c["dest"] !== $did, "依頼先を確認してください。");
     $department = dept($did);
-    requireReceiver($did);
+    valid($did > 0 && $c["did"] > 0, "先に主担当課を設定してください。");
     $t = [
         "did" => $did,
         "dept" => $department,
@@ -67,10 +62,8 @@ function requestWork(array $p, array &$c): array
         "due" => dt($p, "due", true, 1),
         "state" => "未引受",
         "reply" => "",
-        "uid" => 0,
         "person" => "",
         "sender" => $c["did"],
-        "confirmedBy" => "",
         "reason" => "",
     ];
     $c["tasks"][] = $t;
@@ -78,13 +71,10 @@ function requestWork(array $p, array &$c): array
 }
 function taskStep(array $p, array &$c): array
 {
-    global $u;
     $i = idOf($p, "index");
     valid(isset($c["tasks"][$i]));
     $t = &$c["tasks"][$i];
     $a = pick($p, "step", ["take", "reply", "return", "check", "again", "due", "cancel"]);
-    $receive = in_array($a, ["take", "reply", "return"], true);
-    must($receive ? worker() && $t["did"] === $u["dept"] : ownerOf($c));
     $states = [
         "take" => ["未引受"],
         "reply" => ["引受済"],
@@ -97,26 +87,17 @@ function taskStep(array $p, array &$c): array
     valid(in_array($t["state"], $states[$a], true), "この状態では処理できません。");
     $before = $t["state"];
     $msg = note($p, "msg", !in_array($a, ["check", "take"], true));
-    if ($receive) {
-        must(!$t["uid"] || $t["uid"] === $u["id"] || isManager(), "担当者または管理職が処理できます。");
-        $t["uid"] = $u["id"];
-        $t["person"] = $u["name"];
-    }
     if ($a === "reply" || $a === "return") {
         $t["reply"] = $msg;
     }
     if ($a === "check") {
-        $t["confirmedBy"] = $u["name"];
-        $t["confirmedUid"] = $u["id"];
         $msg = $t["reply"];
     }
     if (in_array($a, ["again", "due", "cancel", "return"], true)) {
         $t["reason"] = $msg;
     }
     if ($a === "again") {
-        requireReceiver($t["did"]);
         $t["job"] = note($p, "job");
-        $t["uid"] = 0;
         $t["person"] = "";
         $t["reply"] = "";
     }
@@ -174,66 +155,19 @@ function closureIssues(array $c): array
     }
     return $issues;
 }
-function handoff(array $p): array
-{
-    global $u;
-    must(isManager());
-    $rows = $p["rows"] ?? null;
-    valid(is_array($rows) && count($rows) > 0 && count($rows) <= 100);
-    $uid = idOf($p, "uid");
-    $name = $uid ? person($uid, $u["dept"]) : "";
-    $why = txt($p, "why");
-    $batch = [];
-    $labels = [];
-    foreach ($rows as $r) {
-        $id = idOf($r);
-        $batch[$id] ??= loadCase($id, idOf($r, "version"));
-        $c = &$batch[$id];
-        ver($r, $c["version"]);
-        valid(openCase($c));
-        if (isset($r["index"])) {
-            $i = idOf($r, "index");
-            $t = $c["tasks"][$i] ?? null;
-            must($t && $t["did"] === $u["dept"] && pending($t));
-            $old = "依頼「" . $t["job"] . "」 " . ($t["person"] ?: "未定");
-            $c["tasks"][$i]["person"] = $name;
-            $c["tasks"][$i]["uid"] = $uid;
-            if (!$uid) {
-                $c["tasks"][$i]["state"] = "未引受";
-            }
-        } else {
-            must(ownerOf($c));
-            $old = $c["owner"] ?: "未定";
-            $c["owner"] = $name;
-            $c["uid"] = $uid;
-        }
-        $labels[$id][] = $old . " → " . ($name ?: "未定");
-        unset($c);
-    }
-    foreach ($batch as $id => $c) {
-        saveCase($c, "担当者を変更", implode("\n", $labels[$id]) . "　" . $why, false);
-        audit("assign", $id);
-    }
-    return [];
-}
 function transferDept(string $op, array $p, array &$c): array
 {
-    global $u;
-    must(isManager());
     if ($op === "offer") {
-        must(ownerOf($c));
         $dest = idOf($p, "dest");
         valid(!$c["dest"] && $dest !== $c["did"]);
         valid(!outstanding($c), "進行中の他課依頼を確認または取消してから所管替えしてください。");
-        valid(
-            hasLead($dest),
-            "引受先の管理職が登録されていません。",
-        );
+        valid($dest > 0);
         $c["dest"] = $dest;
         $c["transferReason"] = txt($p, "why");
         return saveCase($c, "所管替えを依頼", dept($dest) . "　" . $c["transferReason"], false);
     }
-    must($c["dest"] && ($u["dept"] === $c["dest"] || ($op === "decline" && ownerOf($c))));
+    valid((bool)$c["dest"]);
+    $dest = $c["dest"];
     $c["dest"] = 0;
     $c["transferReason"] = "";
     if ($op === "decline") {
@@ -242,33 +176,20 @@ function transferDept(string $op, array $p, array &$c): array
     valid(!outstanding($c));
     $old = $c["dept"];
     resetChecks($c);
-    $c["did"] = $u["dept"];
+    $c["did"] = $dest;
     $c["dept"] = dept($c["did"]);
-    $c["uid"] = $u["id"];
-    $c["owner"] = $u["name"];
-    // 旧課の限定情報は過去版だけに残し、異動先の画面・検索には持ち出さない。
-    $c["memo"] = "";
-    foreach ($c["events"] as &$e) {
-        $e["source"] = "";
-        $e["draftText"] = "";
-    }
-    unset($e);
+    $c["owner"] = "";
     resetChecks($c);
     return saveCase($c, "所管替えを引受", $old . " → " . $c["dept"], false);
 }
 function mutate(string $op, array $p): array
 {
-    global $u;
     if ($op === "create") {
         return createCase($p);
     }
-    if ($op === "handoff") {
-        return handoff($p);
-    }
     if ($op === "termCheck") {
-        must(isManager());
         $id = idOf($p, "term");
-        $did = $u["dept"];
+        $did = idOf($p,"dept");
         $r = one("SELECT * FROM checks WHERE term=? AND dept=?", [$id, $did]);
         valid($r !== null, "対象課ではありません。");
         ver($p, $r["version"]);
@@ -280,34 +201,32 @@ function mutate(string $op, array $p): array
         sql("UPDATE checks SET value=?,at=?,by=?,version=version+1 WHERE term=? AND dept=?", [
             $s,
             $s === "未確認" ? null : stamp(),
-            $u["name"],
+            "",
             $id,
             $did,
         ]);
         return ["id" => $id];
     }
-    $c = loadCase(idOf($p), idOf($p, "version"));
-    $id = $c["id"];
-    if ($op === "star") {
-        if (!empty($p["on"])) {
-            sql("INSERT OR IGNORE INTO bookmarks VALUES(?,?)", [$u["id"], $id]);
-        } else {
-            sql("DELETE FROM bookmarks WHERE uid=? AND cid=?", [$u["id"], $id]);
-        }
-        return compact("id");
+    $id = idOf($p);
+    if ($op === "restore") {
+        $body = val("SELECT body FROM cases WHERE id=? AND status='取消'", [$id]);
+        valid((bool)$body);
+        $c = dec($body);
+        ver($p,$c["version"]);
+        valid(empty($c["merge"]) && isset($c["priorStatus"]));
+        $c["status"] = $c["priorStatus"];
+        unset($c["priorStatus"]);
+        resetChecks($c);
+        return saveCase($c,"取消を元に戻す","",false);
     }
+    $c = loadCase($id, idOf($p, "version"));
     if ($op === "reopen") {
-        must(isManager() && ownerOf($c));
         valid($c["status"] === "終結");
         $c["status"] = "対応中";
         $c["result"] = $c["closed"] = $c["limit"] = "";
         $c["next"] = txt($p, "next");
         $c["nd"] = dt($p, "nd", true, 1);
         $c["problem"] = note($p, "why");
-        if (!one("SELECT id FROM users WHERE active=1 AND id=? AND dept=?", [$c["uid"], $c["did"]])) {
-            $c["uid"] = $u["id"];
-            $c["owner"] = $u["name"];
-        }
         resetChecks($c);
         return saveCase($c, "案件を再開", $c["problem"] . "　" . $c["next"]);
     }
@@ -318,7 +237,6 @@ function mutate(string $op, array $p): array
     if (in_array($op, ["offer", "decline", "accept"], true)) {
         return transferDept($op, $p, $c);
     }
-    must(ownerOf($c));
     if ($op === "update") {
         return progress($p, $c);
     }
@@ -331,19 +249,24 @@ function mutate(string $op, array $p): array
     }
     if ($op === "review") {
         $c["checked"] = today();
-        $c["checkBy"] = $u["name"];
         return saveCase($c, "質問取り前の点検", "内容を確認しました。", false, true);
     }
-    must(isManager());
     if ($op === "rename") {
         $was = $c["title"] . " ／ " . $c["owner"];
         $c["title"] = txt($p, "title");
-        $c["uid"] = idOf($p, "uid");
-        $c["owner"] = $c["uid"] ? person($c["uid"], $c["did"]) : "";
+        $c["owner"] = txt($p,"owner",false,70);
+        $did = num($p["dept"] ?? $c["did"]);
+        if ($did !== $c["did"]) {
+            valid(!$c["dest"] && !outstanding($c), "未処理の依頼があります。");
+            resetChecks($c);
+            $c["dept"] = dept($did);
+            $c["did"] = $did;
+            resetChecks($c);
+        }
         return saveCase(
             $c,
             "基本情報を変更",
-            $was . " → " . $c["title"] . " ／ " . $c["owner"] . "　" . txt($p, "why"),
+            $was . " → " . $c["title"] . " ／ " . $c["owner"] . "　" . txt($p, "why",false),
             false,
         );
     }
@@ -365,7 +288,6 @@ function mutate(string $op, array $p): array
         $why = note($p, "reason");
         if ($target) {
             $to = loadCase($target, idOf($p, "targetVersion"));
-            must(ownerOf($to));
             valid($id !== $target && openCase($to));
             valid(
                 !array_intersect(array_column($c["events"], "sid"), array_column($to["events"], "sid")),
@@ -376,6 +298,7 @@ function mutate(string $op, array $p): array
             resetChecks($to);
             saveCase($to, "重複案件を統合", "G-" . $id . " " . $c["title"] . "　" . $why, false);
         }
+        $c["priorStatus"] = $c["status"];
         $c["status"] = "取消";
         $c["merge"] = $target;
         resetChecks($c);

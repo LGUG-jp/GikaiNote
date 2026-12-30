@@ -37,9 +37,6 @@ try {
     valid(is_array($p));
     $op = pick($p, "op", [
         "session",
-        "login",
-        "logout",
-        "password",
         "boot",
         "view",
         "detail",
@@ -47,18 +44,15 @@ try {
         "changes",
         "print",
         "suggest",
-        "admin",
         "department",
         "party",
         "member",
         "term",
         "meeting",
-        "user",
         "cutoff",
         "create",
-        "handoff",
         "termCheck",
-        "star",
+        "trash", "restore",
         "review",
         "update",
         "speech",
@@ -76,82 +70,32 @@ try {
     $db = dbOpen();
     startSession($tls);
     if ($op === "session") {
-        $now = time();
-        $active =
-            isset($_SESSION["uid"]) &&
-            $now - $_SESSION["last"] < IDLE_LIMIT &&
-            $now - $_SESSION["since"] < SESSION_LIMIT &&
-            (bool) one("SELECT 1 FROM users WHERE id=? AND version=? AND active=1", [
-                $_SESSION["uid"],
-                $_SESSION["auth"],
-            ]);
-        if (isset($_SESSION["uid"]) && !$active) {
-            audit("timeout", "", true, $_SESSION["uid"]);
-            endLogin();
-        }
-        $remaining = $active
-            ? max(1, min(IDLE_LIMIT - ($now - $_SESSION["last"]), SESSION_LIMIT - ($now - $_SESSION["since"])))
-            : 0;
-        send(["signedIn" => $active, "remaining" => $remaining]);
-    }
-    must(
-        hash_equals($_SESSION["csrf"], $_SERVER["HTTP_X_CSRF"] ?? ""),
-        "ログイン状態が変更されました。再読込してください。",
-        419,
-    );
-    if ($op === "login") {
-        send(login($p));
-    }
-    if ($op === "logout") {
-        audit("logout", "", true, $_SESSION["uid"] ?? null);
-        endLogin();
         send([]);
     }
-    $read = in_array($op, ["boot", "view", "detail", "history", "changes", "admin", "suggest"], true);
+    must(hash_equals($_SESSION["csrf"], $_SERVER["HTTP_X_CSRF"] ?? ""), "接続を更新しました。もう一度操作してください。",419);
+    $read = in_array($op, ["boot", "view", "detail", "history", "changes", "trash", "suggest"], true);
     $result = atomic(function () use ($op, $p, $read) {
-        global $u;
-        authenticate();
         if ($read) {
             return readOperation($op, $p);
         }
-        if ($op === "password") {
-            $r = changePassword($p);
-            audit("password", $u["id"]);
-            return $r;
-        }
-        must(!$u["must_change"]);
         if ($op === "print") {
             return printData($p);
         }
         $token = txt($p, "token", true, 64);
         valid(preg_match('/^[a-f0-9]{32}$/D', $token) === 1);
-        $done = one("SELECT * FROM handled WHERE uid=? AND token=?", [$u["id"], $token]);
+        $done = one("SELECT * FROM handled WHERE token=?", [$token]);
         if ($done) {
             fail("この操作は保存済みです。再読込して結果を確認してください。", 409);
         }
-        $admin = in_array($op, ["department", "party", "member", "term", "meeting", "user", "cutoff"], true);
-        if (!$admin) {
-            must($u["role"] !== ADMIN);
-        }
-        $r = $admin ? configure($op, $p) : mutate($op, $p);
-        if ($admin) {
+        $setting = in_array($op, ["department", "party", "member", "term", "meeting", "cutoff"], true);
+        $r = $setting ? configure($op, $p) : mutate($op, $p);
+        if ($setting) {
             sql("UPDATE catalog SET version=version+1");
         }
-        sql("INSERT INTO handled VALUES(?,?,?,?,?)", [$u["id"], $token, $op, $r["id"] ?? null, stamp()]);
+        sql("INSERT INTO handled VALUES(?,?,?,?)", [$token, $op, $r["id"] ?? null, stamp()]);
         audit($op, $r["id"] ?? "");
         return $r;
     }, !$read);
-    if ($read) {
-        if ($op === "view") {
-            $target =
-                implode(",", array_unique(array_column($result["items"], "id"))) .
-                (!empty($result["selected"]) ? "," . $result["selected"]["id"] : "");
-        }
-        if ($op === "suggest") {
-            $target = implode(",", array_column($result["results"], "id"));
-        }
-        audit($op, $target);
-    }
     send($result);
 } catch (Throwable $e) {
     if (isset($db) && $op !== "session") {
