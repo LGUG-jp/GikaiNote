@@ -497,7 +497,14 @@ function filterForm() {
     btn('resetFilter', 'リセット', '', 'bare'),
   );
   formEl('status').onchange = () => {
-    if (formEl('status').value === '終結') formEl('cat').value = 'all';
+    if (formEl('status').value === '終結') {
+      formEl('cat').value = 'all';
+      formEl('notChecked').checked = false;
+    }
+  };
+  formEl('cat').onchange = formEl('notChecked').onchange = () => {
+    if (formEl('status').value === '終結' && (formEl('cat').value !== 'all' || formEl('notChecked').checked))
+      formEl('status').value = '';
   };
 }
 function eventMatches(e, f, q, c) {

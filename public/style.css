@@ -2280,8 +2280,13 @@ details[open] summary {
   .split.large .ctrl {
     padding-inline: 8px;
   }
-  .split.large .listhead .ic {
-    display: none;
+  .split.large .listhead .panelTop {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  .split.large .listhead .actions {
+    flex: none;
+    gap: 3px;
   }
 }
 @media (max-width: 960px) {

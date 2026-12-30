@@ -1,4 +1,5 @@
 async function act(a, v, el) {
+  if (a !== 'mobileSearch') cancelPendingSearch();
   const c = who && !admin() ? current() : null;
   if (a !== 'menu') document.body.classList.remove('drawer');
   if (!who && a !== 'logout') return;
@@ -98,6 +99,8 @@ async function act(a, v, el) {
       return requery();
     case 'resetCat':
       ui.cat = ui.page === 'home' ? 'focus' : 'all';
+      // 「要確認」は未終結だけが対象。会期・議員などの指定は保つ。
+      if (ui.cat === 'focus' && ui.filters.status === '終結') delete ui.filters.status;
       return requery();
     case 'resetFilter':
       ui.filters = {};
@@ -290,34 +293,38 @@ document.addEventListener('keydown', (e) => {
     e.target.click();
   }
 });
-let searchTimer;
+let searchTimer, searchTicket;
+function searchControls(q) {
+  $('.searchbox kbd').hidden = !!q;
+  $('#header [data-act="clearSearch"]').hidden = !q && innerWidth > 760;
+}
+function cancelPendingSearch() {
+  if (searchTicket !== seq) return;
+  clearTimeout(searchTimer);
+  ++seq;
+  $('#search').value = ui.q;
+  searchControls(ui.q);
+}
 // IMEによっては確定時に isComposing=false の input が来ない。両方届く場合は検索を重ねない。
 document.addEventListener('compositionend', searchInput);
 document.addEventListener('input', searchInput);
 function searchInput(e) {
-  if (e.target.id !== 'search' || e.isComposing || e.target.value === ui.q) return;
+  if (e.target.id !== 'search' || e.isComposing || !e.target.isConnected) return;
   const q = e.target.value;
-  if (ui.page !== 'cases') {
-    Object.assign(ui, { page: 'cases', filters: {}, cat: 'all', tab: 'info', selected: null });
-    for (const link of $$('#sidebar .nav')) {
-      const selected = link.dataset.v === 'cases';
-      link.classList.toggle('active', selected);
-      if (selected) link.setAttribute('aria-current', 'page');
-      else link.removeAttribute('aria-current');
-    }
-  }
-  ui.keep = false;
-  ui.inside = false;
-  ui.q = q;
-  ui.offset = 0;
-  ui.selected = null;
-  ui.tab = 'info';
-  $('.searchbox kbd').hidden = !!q;
-  $('#header [data-act="clearSearch"]').hidden = !q && innerWidth > 760;
-  const ticket = ++seq;
+  searchControls(q);
+  if (q === ui.q) return cancelPendingSearch();
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    if (seq === ticket) loadView({ partial: true }).catch(showError);
+  const ticket = ++seq;
+  searchTicket = ticket;
+  searchTimer = setTimeout(async () => {
+    if (seq !== ticket) return;
+    try {
+      await loadView({ search: q, ticket });
+      if (ticket === seq) searchTicket = undefined;
+    } catch (error) {
+      // 入力は修正できるよう残す。別の操作に移ったときは表示中の検索語に戻す。
+      if (ticket === seq || error.status === 401 || error.status === 419) showError(error);
+    }
   }, 220);
 }
 document.addEventListener('change', (e) => {

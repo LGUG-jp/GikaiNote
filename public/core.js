@@ -372,7 +372,7 @@ async function boot() {
   $('#gate').replaceChildren();
 }
 async function loadView(opts = {}) {
-  const ticket = ++seq;
+  const ticket = opts.ticket ?? ++seq;
   if (admin()) {
     const data = await api('admin');
     if (ticket !== seq) return;
@@ -381,6 +381,12 @@ async function loadView(opts = {}) {
     return;
   }
   const params = { ...ui };
+  // 検索結果が確定するまで、表示中の案件と操作対象を一致させておく。
+  const searching = opts.search !== undefined;
+  if (searching) {
+    if (ui.page !== 'cases') Object.assign(params, { page: 'cases', filters: {}, cat: 'all' });
+    Object.assign(params, { q: opts.search, inside: false, keep: false, offset: 0, tab: 'info' });
+  }
   if (!opts.keep && !opts.jump) params.selected = null;
   const data = await api('view', params);
   if (ticket !== seq) return;
@@ -388,11 +394,12 @@ async function loadView(opts = {}) {
     const fresh = await api('boot');
     if (ticket !== seq) return;
     meta = fresh;
-    if (!ui.session && meta.terms[0]) {
-      ui.session = meta.terms[0].id;
-      // 会期がないままログインした職員が、最初の会期を点検する場合は対象課も取り直す。
-      if (ui.page === 'audit' && !ui.inspect) return loadView(opts);
-    }
+  }
+  if (searching) ui = params;
+  if (!ui.session && meta.terms[0]) {
+    ui.session = meta.terms[0].id;
+    // 会期がないままログインした職員が、最初の会期を点検する場合は対象課も取り直す。
+    if (ui.page === 'audit' && !ui.inspect) return loadView(opts);
   }
   today = data.today;
   board = data;
@@ -408,7 +415,7 @@ async function loadView(opts = {}) {
     ui.tab = 'info';
     ui.inside = false;
   }
-  render(opts.partial);
+  render(searching);
   if (ui.tab === 'logs') loadLogs().catch(showError);
   if (opts.scroll && $('.listbody')) $('.listbody').scrollTop = opts.scroll;
   if (opts.jump) $('.caserow.selected')?.scrollIntoView({ block: 'nearest' });

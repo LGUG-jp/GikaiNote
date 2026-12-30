@@ -11,12 +11,12 @@ header('Referrer-Policy: no-referrer');
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>議会ノート｜議会後の懸案事項管理</title>
-<link rel="stylesheet" href="fonts/font.css"><link rel="stylesheet" href="style.css?v=3"><link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="fonts/font.css"><link rel="stylesheet" href="style.css?v=4"><link rel="icon" type="image/svg+xml" href="icon.svg">
 </head><body class="locked">
 <div id="gate" class="gate" role="main"><div class="signin">議会ノートを開いています…<noscript>JavaScriptを有効にしてください。</noscript></div></div>
 <header id="header"></header><aside id="sidebar"></aside><div id="scrim" data-act="menu"></div><main id="main"></main>
 <dialog id="dialog"></dialog><div id="popup" hidden></div><div id="toast" role="status" aria-live="polite" hidden></div><section id="paper"></section>
 <?php foreach(['icons','core','views','forms','office','app'] as $name): ?>
-<script src="<?=$name?>.js?v=8"></script>
+<script src="<?=$name?>.js?v=9"></script>
 <?php endforeach; ?>
 </body></html>

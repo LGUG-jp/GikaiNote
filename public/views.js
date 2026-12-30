@@ -1,4 +1,4 @@
-function shell() {
+function shell(keepSearch) {
   const unseen = board.notices.count || 0;
   const visible = menus.filter(
     ([key]) => !((key === 'handoff' && !manager()) || (key === 'requests' && planner())),
@@ -8,8 +8,10 @@ function shell() {
     : meta.meetings.length
       ? `<button type="button" class="fab" data-act="add" title="案件を登録">${icon('plus', 24)}<span>案件を登録</span></button>`
       : '';
-  $('#header').innerHTML =
-    `<div class="brand">${ib('menu', 'menu', 'メニューを切り替え', '', '', 23)}${navLogo}</div>
+  // 検索時も会議の登録状況と現在地をメニューへ反映し、入力中の検索欄は残す。
+  if (!keepSearch)
+    $('#header').innerHTML =
+      `<div class="brand">${ib('menu', 'menu', 'メニューを切り替え', '', '', 23)}${navLogo}</div>
  <label class="searchbox">${icon('search', 23)}<input id="search" maxlength="160" type="text" enterkeyhint="search" autocomplete="off" aria-label="案件を検索" value="${esc(ui.q)}" placeholder="件名・議員名・答弁内容を検索"><kbd ${ui.q ? 'hidden' : ''}>/</kbd><button type="button" data-act="clearSearch" class="ic sm" aria-label="検索をクリア" ${ui.q ? '' : 'hidden'}>${icon('x', 19)}</button></label>
  <div class="tools">${ib('mobileSearch', 'search', '検索欄を開く', '', 'onlysmall', 23)}${ib('help', 'help', '使い方', '', 'desktophelp', 23)}${ib('notices', 'bell', 'お知らせ' + unseen + '件', '', unseen ? 'notify' : '', 23)}<div class="divider"></div>
  <button class="account" data-act="profile" aria-label="アカウントとログアウト"><span class="avatar">${esc(who.name[0])}</span><span class="identity"><b>${esc(who.name)}</b><small>${esc(who.dept)}　${who.role}</small></span><span class="chev">${icon('down', 18)}</span></button></div>`;
@@ -21,9 +23,9 @@ function shell() {
 function heading(t, extra = '', date = false) {
   return `<div class="pageTop"><div class="pageTitle"><h1>${esc(t)}</h1>${date ? `<button class="date" data-act="reload" title="最新の状態を取得">${icon('calendar', 18)}${weekday(today)}</button>` : ''}</div><div class="actions">${extra}</div></div>`;
 }
-function render(partial = false) {
+function render(keepSearch = false) {
   $('#paper').innerHTML = '';
-  if (!partial) shell();
+  shell(keepSearch);
   document.body.classList.toggle('inside', ui.inside);
   $('#main').innerHTML =
     ui.page === 'requests'
@@ -147,7 +149,7 @@ function listPage() {
   ];
   return (
     header +
-    `<div class="split ${ui.expanded ? 'large' : ''}"><section class="panel listpanel">
+    `<div class="split ${ui.expanded && hasDetail ? 'large' : ''}"><section class="panel listpanel">
       <div class="listhead"><div class="panelTop"><h2><span aria-live="polite">${title} ${count(board.total)}</span>${info}</h2>${ctrls}</div>
         ${tags.length ? '<div class="filters">' + tags.join('') + '</div>' : ''}</div>
       <div class="scroll listbody">${rows.length ? rows.map(renderRow).join('') : emptyList(home, fav, filters.length || (!home && categoryChanged))}</div>
