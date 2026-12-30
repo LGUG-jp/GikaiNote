@@ -12,23 +12,11 @@ if (!str_starts_with(basename(dataDir()), "gikai-load-") || file_exists(dbPath()
 }
 $db = dbOpen(true);
 atomic(function () use ($db) {
-    global $u;
     $db->exec(file_get_contents(__DIR__ . "/../app/schema.sql"));
     $db->exec("INSERT INTO departments VALUES(1,'生涯学習課'),(2,'財政課');
  INSERT INTO members(id,name,party) VALUES(1,'佐藤 明子',1);
  INSERT INTO terms(id,name,due) VALUES(1,'12月定例会','2027-01-20');
  INSERT INTO meetings VALUES(1,1,'一般質問','2026-12-15')");
-    $hash = password_hash(getenv("TEST_SECRET"), PASSWORD_DEFAULT);
-    for ($i = 1; $i <= 20; $i++) {
-        sql("INSERT INTO users(login,name,role,dept,hash,must_change) VALUES(?,?,?,?,?,0)", [
-            "user" . $i,
-            "試験職員" . $i,
-            LEAD,
-            1,
-            $hash,
-        ]);
-    }
-    $u = one("SELECT * FROM users WHERE id=1");
     $e =
         statement([
             "meet" => 1,
@@ -50,9 +38,9 @@ atomic(function () use ($db) {
     $task = [
         "did" => 2,
         "dept" => "財政課",
+        "sender" => 1,
         "job" => "経費を試算してください",
         "due" => plus(2),
-        "uid" => 0,
         "person" => "",
         "state" => "未引受",
         "reply" => "",
@@ -61,7 +49,6 @@ atomic(function () use ($db) {
         "version" => 0,
         "did" => 1,
         "dept" => "生涯学習課",
-        "uid" => 1,
         "owner" => "試験職員1",
         "status" => "対応中",
         "events" => [$e],

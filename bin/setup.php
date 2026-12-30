@@ -21,8 +21,7 @@ if (!($h = fopen(dbPath(), "x"))) {
 }
 fclose($h);
 $db = dbOpen(true);
-$pw = atomic(function () use ($db) {
+atomic(function () use ($db) {
     $db->exec(file_get_contents(__DIR__ . "/../app/schema.sql"));
-    return adminAccount();
 });
-echo "初期設定が完了しました。\nログインID   admin\n初回パスワード   $pw\n初回ログイン時に必ず変更してください。\n";
+echo "共有台帳を作成しました。\n";

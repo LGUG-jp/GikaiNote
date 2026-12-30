@@ -1,26 +1,20 @@
 function addForm(source = null, index = 0) {
-  if (!meta.meetings.length)
-    return modal(
-      '会議を登録してください',
-      tip('管理者が「会期・会議」から会議を登録すると、案件の登録を始められます。'),
-    );
-  const meet =
-    ui.page === 'audit' && !ui.inspect ? meta.meetings.find((s) => s.term === ui.session) : meta.meetings[0];
-  if (!meet) return modal('この会期に会議がありません', tip('管理者に会議の追加を依頼してください。'));
+  const meet = meta.meetings.find(m=>ui.page==='audit' && m.term===ui.session) || meta.meetings[0];
   const e = source?.events[index];
   modal(
     e ? '同じ発言から別の案件を登録' : '案件を登録',
     (e
       ? tip(meetingName(e.meet) + '　' + memberName(e) + '\n' + e.q) +
         sub('発言と答弁を関連付けます。約束・説明は新しい案件で個別に記録します。')
-      : sub('会議と件名で仮登録できます。発言・答弁は保存後に記録します。') +
-        select('meet', '会議', meetingOptions(), meet.id, true) +
+      : sub('会議と件名で仮登録できます。入力内容は全庁で共有されます。') +
+        wrapPart('meetingField', meet ? select('meet','会議',meetingOptions(),meet.id,true) : sub('まず会議を追加してください。会期も一緒に登録できます。')) +
+        btn('inline','会議を追加','plus',meta.meetings.length?'linkbtn':'soft','meeting') +
         select('m', '発言した議員', speakerOptions(), 0)) +
       inp('title', '件名', '', true, 'text', '例　市立図書館の開館時間延長') +
       '<div class="suggest" id="suggestions" aria-live="polite"></div>' +
       fold(
         '担当・次回確認を変更',
-        select('uid', '担当者', officerList(), who.id, true) +
+        assignmentFields(ui.scope==='all'?0:ui.scope) +
           inp('next', '次の対応', '答弁と担当を確認', true) +
           dateIn('nd', '次回確認日', add(today, 3)),
       ) +
@@ -34,14 +28,12 @@ function addForm(source = null, index = 0) {
         { jump: true },
       ),
   );
+  if (!e && !meet) dlg.querySelector('[type="submit"]').disabled = true;
   let timeout;
   const form = dlg.querySelector('form');
   const update = () => {
     const info =
-      who.dept +
-      '　' +
-      formEl('uid').selectedOptions[0].textContent +
-      ' が担当　／　次回確認 ' +
+      formEl('dept').selectedOptions[0].textContent + '　' + (formEl('owner').value || '担当未定') + ' ／ 次回確認 ' +
       day(formEl('nd').value, true);
     if ($('#addInfo').textContent !== info) $('#addInfo').textContent = info;
     if (e) return;
@@ -49,7 +41,7 @@ function addForm(source = null, index = 0) {
     const m = +formEl('m').value,
       title = formEl('title').value;
     $('#suggestions').replaceChildren();
-    if (!m && title.length < 2) return;
+    if (!formEl('meet') || (!m && title.length < 2)) return;
     timeout = setTimeout(async () => {
       if (!form.isConnected) return;
       try {
@@ -91,17 +83,18 @@ function syncSpeech() {
   });
 }
 function voiceForm(c, i, init = null) {
-  if (!mine(c) || !active(c)) return;
+  if (!active(c)) return;
   const e = init || c.events[i] || { m: 0, meet: meta.meetings[0].id };
   const party = e.party ?? meta.members.find((m) => m.id === e.m)?.party;
   modal(
     i < 0 ? '発言を追加' : '発言・答弁と説明を記録',
-    sub(c.title) +
+    sub('全庁共有　／　' + c.title) +
       select('meet', '会議', meetingOptions(), e.meet, true) +
       duo(
         select('m', '議員', speakerOptions(), e.m),
         select('party', '発言時の会派', pairs(meta.parties), party),
       ) +
+      btn('inline','議員を追加','plus','linkbtn','member') +
       select('kind', '発言の種類', ['質問', '要望', '指摘'], e.kind) +
       area('q', '発言の要旨（共有）', e.q, true, '質問・要望・指摘の内容', 2) +
       area('a', '実際の答弁の要旨（共有）', e.a, false, '答弁がなかった場合は空欄', 2) +
@@ -118,7 +111,7 @@ function voiceForm(c, i, init = null) {
       ) +
       fold(
         '原資料と会議録の照合',
-        inp('source', '資料名・保存先・ページ（主担当課限定）', e.source) +
+        inp('source', '資料名・保存先・ページ（全庁共有）', e.source) +
           area('draftText', '答弁書案', e.draftText, false, '', 2) +
           area('minutes', '会議録の原文', e.minutes, false, '', 3) +
           check('verified', '確定会議録と照合済み', e.verified),
@@ -162,9 +155,9 @@ function updateForm(c) {
     states = draft ? (needsSpeech ? ['仮登録'] : ['仮登録', '対応中']) : ['対応中', '保留'];
   modal(
     '進捗を記録',
-    sub(c.title) +
+    sub('全庁共有　／　' + c.title) +
       duo(
-        select('type', '記録の種類', ['進捗あり', '変化なし', '課内メモのみ']),
+        select('type', '記録の種類', ['進捗あり', '変化なし', '共有メモのみ']),
         dateIn('performed', '実施日', today),
       ) +
       wrapPart('moving', area('note', '進捗・協議内容（共有）', '', true, '例　財政課から経費の回答を受領', 3)) +
@@ -197,12 +190,12 @@ function updateForm(c) {
               dateIn('limit', '案件の最終期限', c.limit, false),
           ),
       ) +
-      area('memo', '課内限定メモ', c.memo, false, '主担当課だけに表示', 2),
+      area('memo', '共有メモ', c.memo, false, '全庁で共有されます', 2),
     '記録する',
     (o) => save('update', { ...ref(c), ...o }, '記録しました。履歴から確認できます。'),
   );
   function sync() {
-    const normal = formEl('type').value !== '課内メモのみ';
+    const normal = formEl('type').value !== '共有メモのみ';
     const retro = normal && !!formEl('performed').value && formEl('performed').value < c.last;
     const updateCurrent = !retro || formEl('updateCurrent').checked;
     showPart('moving', formEl('type').value === '進捗あり');
@@ -215,34 +208,20 @@ function updateForm(c) {
   dlg.querySelector('form').onchange = sync;
   sync();
 }
-const others = () => pairs(meta.departments.filter((d) => d.id !== who.did));
-const receiverMissing = (id) => meta.departments.find((d) => d.id === +id)?.canReceive === false;
-const receiverHelp = '依頼先に有効な担当者・管理職がいません。管理者に利用者の登録を依頼してください。';
+const others = c => pairs(meta.departments.filter(d=>d.id!==c.did));
 function requestForm(c) {
-  if (!others().length)
-    return modal('依頼先の登録が必要です', tip('管理者に依頼先の課の登録を依頼してください。'));
+  if (!c.did) return modal('主担当課を設定してください',btn('rename','担当を設定','person','btn'));
+  if (!others(c).length) return modal('依頼先を追加してください',btn('setup','課を追加','plus','btn','department'));
   modal(
     '他課に依頼',
-    sub(c.title) +
-      select('dept', '依頼先', others().map(([id, name]) => [id, name + (receiverMissing(id) ? '（受け手未登録）' : '')]), '', true) +
-      '<div id="receiverHelp" class="msg" role="status" hidden></div>' +
+    sub('全庁共有　／　' + c.title) +
+      select('dept','依頼先',others(c),'',true) +
       area('job', '依頼内容', '', true, '何を確認してほしいですか？') +
       dateIn('due', '回答期限', add(today, 7)) +
       tip('依頼先の「依頼・回答」に表示されます。主担当課の次回確認日は変わりません。'),
     '依頼を登録',
     (o) => save('request', { ...ref(c), ...o }, '依頼を登録しました', { tab: 'tasks' }),
   );
-  function updateReceiver() {
-    const missing = receiverMissing(formEl('dept').value);
-    $('#receiverHelp').hidden = !missing;
-    $('#receiverHelp').textContent = missing ? receiverHelp : '';
-    const deptSelect = formEl('dept');
-    if (missing) deptSelect.setAttribute('aria-describedby', 'receiverHelp');
-    else deptSelect.removeAttribute('aria-describedby');
-    if ($('#err').textContent === receiverHelp) $('#err').textContent = '';
-  }
-  formEl('dept').onchange = updateReceiver;
-  updateReceiver();
 }
 function taskForm(v) {
   const [id, index, a] = v.split('|'),
@@ -260,14 +239,14 @@ function taskForm(v) {
   modal(
     title,
     sub(c.title) +
-      tip(t.job + '　／　' + day(t.due, true) + 'まで') +
+      tip((t.job || '旧版の依頼本文は移行対象外です') + '　／　' + day(t.due, true) + 'まで') +
       (a === 'take'
-        ? sub(who.name + ' がこの依頼を引き受けます。')
+        ? sub(t.dept + ' がこの依頼を引き受けます。')
         : a === 'check'
           ? block('回答内容', t.reply)
           : area('msg', a === 'reply' ? '回答内容' : '理由', '', true)) +
       (['again', 'due'].includes(a) ? dateIn('due', '新しい回答期限', add(today, 7)) : '') +
-      (a === 'again' ? area('job', '依頼内容', t.job, true) + (receiverMissing(t.did) ? tip(receiverHelp) : '') : ''),
+      (a === 'again' ? area('job', '依頼内容', t.job, true) : ''),
     title,
     (o) => save('task', { ...ref(c), index, step: a, ...o }, '依頼を更新しました'),
   );
@@ -356,42 +335,21 @@ function cancelCase(c) {
     }
   };
 }
-function transfer() {
-  const rows = $$('.transferitem:checked').map((el) => {
-    const [id, i] = el.value.split('|');
-    return { ...ref(findCase(id)), ...(i < 0 ? {} : { index: i }) };
-  });
-  if (!rows.length) return toast('引き継ぐ案件や依頼を選択してください');
-  modal(
-    '担当を変更',
-    tip(rows.length + ' 件の担当をまとめて変更します。') +
-      select(
-        'uid',
-        '後任者',
-        [['', '選択してください'], ...officerList(), [0, '担当未定（管理職が確認）']],
-        '',
-        true,
-      ) +
-      inp('why', '変更の理由', '人事異動に伴う引き継ぎ', true),
-    '引き継ぐ',
-    (o) => save('handoff', { ...o, rows }, '引き継ぎを記録しました'),
-  );
-}
 function offerForm(c, op) {
   const title = {
     offer: '所管替えを依頼',
     accept: '所管を引き受ける',
-    decline: mine(c) ? '依頼を取り下げる' : '所管替えを辞退',
+    decline: '所管替えを取り消す',
   }[op];
   modal(
     title,
     sub(c.title) +
       (op === 'offer'
-        ? select('dest', '新しい主担当課', others(), '', true) +
-          tip('引受までは自課が担当します。旧課の限定メモ、資料の所在、答弁書案は引き継がれません。')
+        ? select('dest', '新しい主担当課', others(c), '', true) +
+          tip('引受までは現在の課が担当します。')
         : '') +
       (op === 'accept'
-        ? tip('引き受けると主担当課が切り替わり、あなたが担当者になります。')
+        ? tip('引き受けると主担当課が切り替わり、担当者は未定になります。')
         : inp('why', '理由', '', true)),
     title,
     (o) => save(op, { ...ref(c), ...o }, '所管替えを更新しました', { reset: op !== 'offer' }),
@@ -401,17 +359,15 @@ function menuMore(c, el) {
   pop(
     el,
     btn('print', '説明用に印刷', 'print', '') +
-      (mine(c) && active(c)
+      (active(c)
         ? btn('voice', '発言を追加', 'plus', '', -1) +
           btn('checked', '点検済みにする', 'check', '') +
-          (manager()
-            ? btn('rename', '基本情報を変更', 'edit', '') +
-              (!c.dest && others().length ? btn('offer', '所管替えを依頼', 'swap', '') : '') +
+          btn('rename', '基本情報を変更', 'edit', '') +
+              (!c.dest && others(c).length ? btn('offer', '所管替えを依頼', 'swap', '') : '') +
               btn('finish', '終結条件を確認', 'review', '') +
               btn('cancelCase', '登録を取り消す', 'x', 'danger')
-            : '')
         : '') +
-      (manager() && mine(c) && !active(c) ? btn('reopen', '案件を再開', 'history', '') : ''),
+      (!active(c) ? btn('reopen', '案件を再開', 'history', '') : ''),
   );
 }
 function reviewCase(c) {
@@ -433,18 +389,18 @@ function reviewCase(c) {
       block('現在の状況', c.summary || '未記録') +
       block('次の対応', c.next + '　' + day(c.nd)),
     '点検済みにする',
-    () => save('review', ref(c), '点検日と確認者を記録しました'),
+    () => save('review', ref(c), '点検日を記録しました'),
   );
 }
 function auditEdit(i) {
   const r = board.checks[i];
   modal(
     '登録状況を更新',
-    sub(label(meta.terms, r.term) + '　' + who.dept) +
+    sub(label(meta.terms, r.term) + '　' + department(r.dept)) +
       tip('対象となる案件が ' + r.amount + ' 件あります。答弁書と委員会メモを確認してください。') +
       select('value', '確認結果', ['未確認', r.amount ? '登録済' : '対象なし'], r.amount ? '登録済' : '対象なし'),
     '保存する',
-    (o) => save('termCheck', { term: r.term, version: r.version, ...o }, '登録状況を更新しました'),
+    (o) => save('termCheck', { dept:r.dept, term: r.term, version: r.version, ...o }, '登録状況を更新しました'),
   );
 }
 
@@ -561,7 +517,7 @@ async function printSheet(kind) {
   ];
   modal(
     '印刷プレビュー',
-    sub('A4縦　表示分の発言 ' + records.length + '件　／　課内メモ・原資料の所在は除外') +
+    sub('A4縦　表示分の発言 ' + records.length + '件　／　共有メモ・原資料の所在は除外') +
       '<div class="row wrap">' +
       fields.map(([key, t]) => check(key, t, true)).join('') +
       '</div><div class="papertext" id="preview"></div>',
@@ -595,37 +551,19 @@ async function printSheet(kind) {
   dlg.querySelector('form').onchange = preview;
   preview();
 }
-function profile() {
-  modal(
-    'アカウント',
-    block(who.dept + '　' + who.role, who.name, 'person') +
-      btn('password', 'パスワードを変更', 'lock', 'outline') +
-      btn('logout', 'ログアウト', 'back', 'btn') +
-      sub('サーバーとの通信が30分間ないとログアウトします。'),
-  );
-}
 function focusHelp() {
   modal(
     '「要確認」に表示される案件',
     sub('未終結のうち、次のいずれかに当てはまる案件です。複数の条件に当てはまっても1件と数えます。') +
       block('期限・確認日', '期限を過ぎた、今日から7日以内に期限がある、または次回確認日が今日以前の案件です。', 'calendar') +
       block('依頼・回答', '回答待ちの依頼や、未確認の回答・差し戻しがあります。', 'inbox') +
-      block('登録・担当', '仮登録、発言した議員が未確認、または担当者が未定の案件です。', 'file') +
+      block('登録・担当', '仮登録、発言した議員が未確認、または主担当課が未定の案件です。', 'file') +
       block('進展なし', '30日以上進展がない案件です。保留中は次回確認日まで、この条件から外れます。', 'time') +
       tip('上の集計を押すと、その条件の案件に切り替わります。もう一度押すと「要確認」に戻ります。'),
   );
 }
 function help() {
-  const version = sub('議会ノート　0.1.0　／　庁内試行版');
-  if (planner())
-    return modal(
-      '取りまとめ担当の使い方',
-      block('ホームで状況を確認する', '指定された課の集計と、期限や回答を確認する必要がある案件を表示します。', 'home') +
-        block('案件を探す', '「案件一覧」で課や会期を絞り込めます。「議員・会派」では発言ごとの経緯を確認できます。', 'search') +
-        block('会期の点検', '閉会後の各課の登録状況と、次の質問取り前の点検状況を確認できます。', 'review') +
-        block('閲覧できる範囲', '案件の概要や発言・答弁の要旨を閲覧できます。課内限定メモや依頼本文は表示されません。', 'lock') +
-        version,
-    );
+  const version = sub('議会ノート　0.2.0　／　庁内試行版');
   modal(
     '議会ノートの使い方',
     block(
@@ -644,15 +582,12 @@ function help() {
         'inbox',
       ) +
       block(
-        '管理職による引き継ぎと終結',
-        manager()
-          ? '担当変更は「引き継ぎ」、所管替えは案件の「その他の操作」から行います。「終結条件を確認」で残った約束や説明を確認できます。'
-          : '担当者や主担当課の変更は管理職に依頼します。約束の履行と議員への説明を記録し、依頼の回答を確認したら、管理職に終結を依頼します。',
+        '担当変更と終結', '「その他の操作」で基本情報の変更や終結条件の確認ができます。',
         'review',
       ) +
       block(
         '共有の範囲',
-        '現状・次の対応・発言や答弁の要旨は関係課や取りまとめ担当にも表示されます。課内限定メモは主担当課のみが参照できます。原本は庁内の既存保管先で管理します。',
+        'すべての職員が閲覧・編集できます。全庁で共有できる内容だけを入力してください。取消の復元は設定から行えます。',
         'lock',
       ) +
       version,

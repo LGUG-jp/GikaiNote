@@ -1,14 +1,9 @@
 async function act(a, v, el) {
   if (a !== 'mobileSearch') cancelPendingSearch();
-  const c = who && !admin() ? current() : null;
+  const c = current();
   if (a !== 'menu') document.body.classList.remove('drawer');
-  if (!who && a !== 'logout') return;
   switch (a) {
     case 'nav':
-      if (admin()) {
-        ui.section = 'start';
-        return loadView();
-      }
       return navigate(v);
     case 'prev':
     case 'nextPage':
@@ -16,11 +11,14 @@ async function act(a, v, el) {
       ui.selected = null;
       ui.tab = 'info';
       return loadView();
-    case 'section':
-      ui.section = v;
-      return loadView();
-    case 'setup':
-      return setup(v);
+    case 'settings': return settings();
+    case 'setup': return setup(v);
+    case 'inline': return inlineSetup(v);
+    case 'trash': return trash();
+    case 'restore': {
+      const [id,version] = v.split('|');
+      return save('restore',{id,version},'案件を復元しました',{jump:true});
+    }
     case 'menu':
       document.body.classList.toggle(innerWidth <= 1160 ? 'drawer' : 'mini');
       break;
@@ -34,11 +32,6 @@ async function act(a, v, el) {
     case 'metric':
       ui.cat = ui.cat === v ? 'focus' : v;
       ui.filters = {};
-      return requery();
-    case 'scope':
-      ui.scope = v;
-      ui.filters = {};
-      ui.cat = 'focus';
       return requery();
     case 'open':
       if (ui.selected !== +v) ui.tab = 'info';
@@ -71,12 +64,12 @@ async function act(a, v, el) {
       $('.split').classList.toggle('large', ui.expanded);
       detailRefresh();
       break;
-    case 'star':
-      return save(
-        'star',
-        { ...ref(c), on: !c.star },
-        c.star ? 'ブックマークを解除しました' : 'ブックマークに追加しました',
-      );
+    case 'star': {
+      const ids = new Set(stars());
+      if (c.star) ids.delete(c.id); else ids.add(c.id);
+      remember('stars',[...ids]);
+      return loadView({keep:true});
+    }
     case 'sort':
       pop(
         el,
@@ -176,8 +169,6 @@ async function act(a, v, el) {
       return requery();
     case 'auditEdit':
       return auditEdit(+v);
-    case 'transfer':
-      return transfer();
     case 'offer':
     case 'accept':
     case 'decline':
@@ -186,8 +177,7 @@ async function act(a, v, el) {
       return modal(
         '案件の基本情報',
         inp('title', '件名', c.title, true) +
-          select('uid', '担当者', [...officerList(), [0, '担当未定']], c.uid) +
-          inp('why', '変更理由', '', true),
+          assignmentFields(c.did,c.owner) + inp('why','変更理由（任意）'),
         '保存する',
         (o) => save('rename', { ...ref(c), ...o }, '保存しました'),
       );
@@ -235,18 +225,6 @@ async function act(a, v, el) {
             .join('<div class="dividerH"></div>') || tip('表示できる変更はありません。')),
       );
     }
-    case 'profile':
-      return profile();
-    case 'logout':
-      await api('logout');
-      return gate();
-    case 'password':
-      return modal('パスワードを変更', passFields(), '変更する', async (o) => {
-        if (o.confirm !== o.password) return err('新しいパスワードが一致しません。');
-        await api('password', o);
-        closeModal();
-        toast('パスワードを変更しました');
-      });
     case 'print':
     case 'printList':
     case 'printMember':
@@ -265,11 +243,7 @@ document.addEventListener('click', (ev) => {
   act(el.dataset.act, el.dataset.v || '', el).catch(showError);
 });
 document.addEventListener('keydown', (e) => {
-  if (dlg.open || !who || e.isComposing) return;
-  if (admin()) {
-    if (e.key === 'Escape') document.body.classList.remove('drawer');
-    return;
-  }
+  if (dlg.open || !ui.page || e.isComposing) return;
   if (e.key === 'Escape') {
     hidePopup();
     document.body.classList.remove('drawer');
@@ -329,18 +303,10 @@ function searchInput(e) {
 }
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'owner') {
-    ui.owner = el.value;
+  if (['scope','requestDept'].includes(el.id)) {
+    ui[el.id] = el.value;
+    if (el.id==='scope') remember('scope',el.value);
     requery().catch(showError);
-  }
-  if (el.id === 'allRows') $$('.transferitem').forEach((x) => (x.checked = el.checked));
-  if (el.classList.contains('transferitem')) {
-    let all = $$('.transferitem').length,
-      n = $$('.transferitem:checked').length;
-    if ($('#allRows')) {
-      $('#allRows').checked = n === all;
-      $('#allRows').indeterminate = n > 0 && n < all;
-    }
   }
   if (el.id === 'session') {
     ui.session = +el.value;
@@ -353,7 +319,6 @@ window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload();
 });
 (async () => {
-  const d = await api('session');
-  if (d.signedIn) await boot();
-  else gate();
-})().catch((e) => gate(e.message));
+  await api('session');
+  await boot();
+})().catch(e=>$('#gate').textContent=e.message);

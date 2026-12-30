@@ -1,31 +1,11 @@
 <?php
 declare(strict_types=1);
-function scopeSQL(bool $shared = false, string $col = "c.dept"): string
+function homeScope(array $p): string
 {
-    global $u;
-    if (isPlanner()) {
-        return "$col IN (" . implode(",", array_map("num", dec($u["scope"]))) . ")";
-    }
-    must(worker());
-    $did = (int) $u["dept"];
-    if (!$shared) {
-        return "$col=$did";
-    }
-    $transfer = isManager() ? " OR c.dest=$did" : "";
-    return "(c.dept=$did OR c.id IN (SELECT cid FROM requests WHERE dept=$did AND state!='取消')$transfer)";
+    $scope = $p["scope"] ?? "all";
+    return $scope === "all" ? "1" : "c.dept=" . num($scope);
 }
-// 共有案件の期日は共有概要・発言と自課の未回答依頼だけから抽出する。
-function visibleDeadlinesSQL(int $did): string
-{
-    return "SELECT json_extract(c.body,'$.limit') AS due WHERE json_extract(c.body,'$.limit')!=''
-        UNION ALL SELECT r.due FROM requests r WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('未引受','引受済')
-        UNION ALL SELECT json_extract(e.value,'$.exDate') FROM json_each(c.body,'$.events') e
-            WHERE json_extract(e.value,'$.explain')='要説明' AND json_extract(e.value,'$.exDate')!=''
-        UNION ALL SELECT json_extract(p.value,'$.due') FROM json_each(c.body,'$.events') e,
-            json_each(e.value,'$.promises') p
-            WHERE json_extract(p.value,'$.fulfilled')=0 AND json_extract(p.value,'$.due')!=''";
-}
-function metricsSQL(?int $sharedDept = null): array
+function metricsSQL(): array
 {
     $now = today();
     $soon = plus(7);
@@ -36,27 +16,16 @@ function metricsSQL(?int $sharedDept = null): array
         "waiting" => "c.waiting=1",
         "arrived" => "c.arrived=1",
         "draft" => "c.draft=1",
-        "unassigned" => "c.owner IS NULL",
+        "unassigned" => "(c.dept=0 OR c.owner IS NULL)",
         "stale" => "(c.last<='$stale' AND (c.status!='保留' OR c.nd<='$now'))",
         "soon" => "EXISTS (SELECT 1 FROM deadlines d WHERE d.cid=c.id AND d.due BETWEEN '$now' AND '$soon')",
     ];
-    if ($sharedDept !== null) {
-        $did = $sharedDept;
-        $visible = visibleDeadlinesSQL($did);
-        $own = "c.dept=$did";
-        $f["late"] = "(CASE WHEN $own THEN {$f["late"]} ELSE EXISTS(SELECT 1 FROM ($visible) WHERE due<'$now') END)";
-        $f["soon"] = "(CASE WHEN $own THEN {$f["soon"]} ELSE EXISTS(SELECT 1 FROM ($visible) WHERE due BETWEEN '$now' AND '$soon') END)";
-        $f["waiting"] = "(CASE WHEN $own THEN c.waiting=1 ELSE EXISTS(SELECT 1 FROM requests r
-            WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('未引受','引受済')) END)";
-        $f["arrived"] = "(CASE WHEN $own THEN c.arrived=1 ELSE EXISTS(SELECT 1 FROM requests r
-            WHERE r.cid=c.id AND r.dept=$did AND r.state IN ('回答済','差戻し')) END)";
-        $f["unassigned"] = "($own AND c.owner IS NULL)";
-    }
-    $f["focus"] = "(" . implode(" OR ", $f) . ")";
+    // 氏名は任意。課が決まっていれば氏名の空欄だけでは要確認にしない。
+    $f["focus"] = "(" . implode(" OR ", array_diff_key($f, ["unassigned"=>true])) . " OR c.dept=0)";
     $f["open"] = "1";
     return $f;
 }
-// 既存の限定欄索引は候補抽出だけに使用する。本文から案件共通・発言単位を再構成するため再保存は不要。
+// 補足情報の索引は候補抽出だけに使用する。本文から案件共通・発言単位を再構成するため再保存は不要。
 function registerPrivateSearch(): void
 {
     global $db;
@@ -81,24 +50,19 @@ function registerPrivateSearch(): void
 }
 function condition(array $p, string $page): array
 {
-    global $u;
     $f = $p["filters"] ?? [];
     valid(is_array($f));
     $q = txt($p, "q", false, 160);
-    $shared = in_array($page, ["cases", "saved"], true);
-    $did = (int) $u["dept"];
-    $uid = (int) $u["id"];
-    $authorized = scopeSQL($shared);
-    $where = ["c.status!='取消'", $authorized];
+    $where = ["c.status!='取消'"];
+    if ($page === "home") $where[] = homeScope($p);
     $bind = [];
     $link = [];
     $cat = txt($p, "cat", false) ?: "all";
-    $flags = metricsSQL($shared && !isPlanner() ? $did : null);
-    if ($page === "home" && worker() && ($p["scope"] ?? "") === "me") {
-        $where[] = "c.owner=$uid";
-    }
+    $flags = metricsSQL();
     if ($page === "saved") {
-        $where[] = "c.id IN(SELECT cid FROM bookmarks WHERE uid=$uid)";
+        $ids = $p["stars"] ?? [];
+        valid(is_array($ids));
+        $where[] = "c.id IN (" . implode(",",array_map("num",$ids)) . ")";
     }
     if ($cat !== "all") {
         valid(isset($flags[$cat]));
@@ -111,16 +75,12 @@ function condition(array $p, string $page): array
     if (isset($f["co"])) {
         $co = idOf($f, "co");
         $where[] = "c.id IN (SELECT cid FROM requests WHERE dept=$co AND state!='取消')";
-        if (!isPlanner() && $co !== $did) {
-            $where[] = scopeSQL();
-        }
     }
     if (!empty($f["status"])) {
         $where[] = "c.status=?";
         $bind[] = pick($f, "status", [...OPEN_STATES, "終結"]);
     }
     if (!empty($f["notChecked"])) {
-        $where[] = scopeSQL();
         $where[] = "c.status!='終結' AND c.checked<(SELECT cutoff FROM settings)";
     }
     if (isset($f["member"])) {
@@ -148,20 +108,16 @@ function condition(array $p, string $page): array
     if ($q !== "") {
         $words = preg_split("/\s+/u", $q, -1, PREG_SPLIT_NO_EMPTY);
         valid(count($words) <= 10, "検索語は10個以内にしてください。");
-        if (!isPlanner()) {
-            registerPrivateSearch();
-        }
+        registerPrivateSearch();
         foreach ($words as $word) {
             $key = normal($word);
             $common = "instr(c.public_text,?)>0 OR instr(l.words,?)>0";
             array_push($bind, $key, $key);
-            if (!isPlanner()) {
-                $common .= " OR (CASE WHEN c.dept=$did AND instr(c.private_text,?)>0 THEN
-                    (instr(gikai_private_words(c.body,-1),?)>0 OR instr(gikai_private_words(c.body,l.seq),?)>0)
-                    ELSE 0 END) OR EXISTS(SELECT 1 FROM requests r
-                    WHERE r.cid=c.id AND (c.dept=$did OR (r.dept=$did AND r.state!='取消')) AND instr(r.words,?)>0)";
-                array_push($bind, $key, $key, $key, $key);
-            }
+            $common .= " OR (CASE WHEN instr(c.private_text,?)>0 THEN
+                (instr(gikai_private_words(c.body,-1),?)>0 OR instr(gikai_private_words(c.body,l.seq),?)>0)
+                ELSE 0 END) OR EXISTS(SELECT 1 FROM requests r
+                WHERE r.cid=c.id AND instr(r.words,?)>0)";
+            array_push($bind, $key, $key, $key, $key);
             $link[] = "($common)";
         }
     }
@@ -175,17 +131,9 @@ function condition(array $p, string $page): array
 }
 function notices(): array
 {
-    global $u;
-    if (!worker()) {
-        return [];
-    }
-    $did = $u["dept"];
     $sql = "SELECT c.id,r.seq FROM requests r JOIN cases c ON c.id=r.cid WHERE c.status NOT IN ('終結','取消')
-    AND ((r.dept=? AND r.state IN ('未引受','引受済')) OR (c.dept=? AND r.state IN ('回答済','差戻し')))";
-    if (isManager()) {
-        $sql .= " UNION ALL SELECT id,-1 FROM cases WHERE dest=" . (int) $did;
-    }
-    $args = [$did, $did];
+        AND r.state NOT IN ('確認済','取消') UNION ALL SELECT id,-1 FROM cases WHERE dest IS NOT NULL";
+    $args = [];
     return [
         "count" => (int) val("SELECT COUNT(*) FROM ($sql)", $args),
         "ids" => rows("$sql ORDER BY 1 DESC LIMIT 8", $args),
@@ -193,22 +141,16 @@ function notices(): array
 }
 function checkRows(int $term): array
 {
-    $scope = scopeSQL(false, "k.dept");
     return rows(
         "SELECT k.*, (SELECT count(DISTINCT c.id) FROM cases c JOIN links l ON c.id=l.cid JOIN meetings m ON m.id=l.meet
         WHERE c.dept=k.dept AND m.term=k.term AND c.status!='取消') AS amount
-        FROM checks k WHERE k.term=? AND $scope ORDER BY k.dept",
+        FROM checks k WHERE k.term=? ORDER BY k.dept",
         [$term],
     );
 }
 function view(array $p): array
 {
-    global $u;
-    must(worker() || isPlanner());
-    $page = pick($p, "page", ["home", "cases", "saved", "requests", "members", "audit", "handoff"]);
-    $scope = scopeSQL();
-    $did = (int) $u["dept"];
-    $uid = $u["id"];
+    $page = pick($p, "page", ["home", "cases", "saved", "requests", "members", "audit"]);
     $extra = [];
     $join = "";
     $added = "";
@@ -216,14 +158,6 @@ function view(array $p): array
         "CASE WHEN c.status='終結' THEN 2 WHEN c.late_at<'" .
         today() .
         "' THEN 0 ELSE 1 END,CASE WHEN c.status!='終結' THEN c.near END,c.near DESC,c.id DESC";
-    if (in_array($page, ["cases", "saved"], true) && !isPlanner()) {
-        $visible = visibleDeadlinesSQL($did);
-        $near = "CASE WHEN c.dept=$did OR c.status='終結' THEN c.near
-            ELSE min(c.nd,coalesce((SELECT min(due) FROM ($visible)),c.nd)) END";
-        $late = metricsSQL($did)["late"];
-        $order = "CASE WHEN c.status='終結' THEN 2 WHEN $late THEN 0 ELSE 1 END,
-            CASE WHEN c.status!='終結' THEN $near END,($near) DESC,c.id DESC";
-    }
     $sort = $p["sort"] ?? "near";
     if ($sort === "new") {
         $order = "c.stamp DESC,c.id DESC";
@@ -232,7 +166,7 @@ function view(array $p): array
         $order = "c.last,c.id";
     }
     if ($page === "home") {
-        $s = $scope . (worker() && ($p["scope"] ?? "") === "me" ? " AND c.owner=$uid" : "");
+        $s = homeScope($p);
         $extra["counts"] = one(
             "SELECT count(*) AS open,coalesce(sum(c.late_at<'" .
                 today() .
@@ -241,14 +175,10 @@ function view(array $p): array
                 "'),0) AS today,coalesce(sum(c.waiting),0) AS waiting FROM cases c WHERE $s AND c.status NOT IN ('終結','取消')",
         );
     }
-    if ($page === "saved") {
-        $extra["savedCount"] = (int) val("SELECT count(*) FROM cases c WHERE c.status!='取消' AND " .
-            scopeSQL(true) . " AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.cid=c.id AND b.uid=$uid)");
-    }
     if ($page === "members") {
         $mode = ($p["groupView"] ?? "") === "party" ? "party" : "member";
         $extra["directory"] = rows(
-            "SELECT l.$mode AS num,COUNT(DISTINCT l.sid) AS amount FROM cases c JOIN links l ON l.cid=c.id WHERE c.status!='取消' AND $scope GROUP BY l.$mode",
+            "SELECT l.$mode AS num,COUNT(DISTINCT l.sid) AS amount FROM cases c JOIN links l ON l.cid=c.id WHERE c.status!='取消' GROUP BY l.$mode",
         );
         $join = " JOIN links l ON l.cid=c.id JOIN meetings m ON m.id=l.meet";
         $added = ",l.seq";
@@ -260,7 +190,7 @@ function view(array $p): array
             $p["cat"] = "open";
             $order = "c.checked,c.id DESC";
             $extra["left"] = val(
-                "SELECT count(*) FROM cases c WHERE $scope AND c.status NOT IN ('取消','終結') AND c.checked<(SELECT cutoff FROM settings)",
+                "SELECT count(*) FROM cases c WHERE c.status NOT IN ('取消','終結') AND c.checked<(SELECT cutoff FROM settings)",
             );
         } else {
             $term = idOf($p, "session");
@@ -268,33 +198,21 @@ function view(array $p): array
             $p["filters"]["session"] = $term;
         }
     }
-    if ($page === "requests" || $page === "handoff") {
-        must(worker() && ($page === "requests" || isManager()));
-        $in = ($p["req"] ?? "") === "in";
-        $access = $in ? "r.dept=$did AND r.state!='取消'" : "c.dept=$did";
-        if ($page === "handoff") {
-            $access = "r.dept=$did AND r.state IN ('未引受','引受済')";
-            $o = empty($p["owner"]) ? "" : "=" . idOf($p, "owner");
-            $access .= $o ? " AND r.person$o" : "";
-            $base =
-                "SELECT id AS cid,-1 AS seq,nd AS due,0 AS inactive FROM cases WHERE dept=$did AND status NOT IN ('取消','終結')" .
-                ($o ? " AND owner$o" : "") .
-                " UNION ALL ";
-        } else {
-            $base = "";
-        }
-        $join = " JOIN ($base SELECT c.id AS cid,r.seq,r.due,r.state IN ('確認済','取消') AS inactive FROM requests r JOIN cases c ON c.id=r.cid WHERE $access) x ON x.cid=c.id";
+    if ($page === "requests") {
+        $did = num($p["requestDept"] ?? 0);
+        $incoming = ($p["req"] ?? "in") === "in";
+        $column = $incoming ? "r.dept" : "r.sender";
+        $access = $did ? "$column=$did" : "1";
+        $join = " JOIN (SELECT c.id AS cid,r.seq,r.due,r.state IN ('確認済','取消') AS inactive FROM requests r JOIN cases c ON c.id=r.cid WHERE $access) x ON x.cid=c.id";
         $where = "c.status!='取消'";
         $params = [];
         $added = ",x.seq";
         $order = "x.inactive,x.due,c.id DESC,x.seq";
         $extra["pending"] = val("SELECT count(*) FROM cases c $join WHERE $where AND x.inactive=0");
-        if (isManager()) {
-            $extra["transfers"] = array_map(
-                fn($r) => project(dec($r["body"])),
-                rows("SELECT body FROM cases WHERE dest=$did OR (dept=$did AND dest IS NOT NULL)"),
-            );
-        }
+        $column = $incoming ? "dest" : "dept";
+        $filter = $did ? " AND $column=$did" : "";
+        $extra["transfers"] = array_map(fn($r)=>dec($r["body"]),
+            rows("SELECT body FROM cases WHERE dest IS NOT NULL $filter"));
     } else {
         [$where, $params] = condition($p, $page);
     }
@@ -302,15 +220,14 @@ function view(array $p): array
     $total = (int) val("SELECT COUNT(*)$from", $params);
     $offset = min(num($p["offset"] ?? 0), max(0, (int) floor(($total - 1) / PER_PAGE) * PER_PAGE));
     $data = rows(
-        "SELECT c.body,EXISTS(SELECT 1 FROM bookmarks b WHERE b.cid=c.id AND b.uid=$uid) AS star $added $from ORDER BY $order LIMIT " .
+        "SELECT c.body $added $from ORDER BY $order LIMIT " .
             PER_PAGE .
             " OFFSET $offset",
         $params,
     );
     $items = [];
     foreach ($data as $row) {
-        $c = project(dec($row["body"]));
-        $c["star"] = (bool) $row["star"];
+        $c = dec($row["body"]);
         if (isset($row["seq"])) {
             $c["seq"] = $row["seq"];
         }
@@ -322,11 +239,9 @@ function view(array $p): array
         if (!in_array($s, array_column($items, "id"), true)) {
             $body = val("SELECT body FROM cases WHERE id=?", [$s]);
             if ($body && canSee($c = dec($body))) {
-                // 現在のページから外れた理由を、同じ認可・検索条件で判断する。
+                // 現在のページから外れた理由を、同じ検索条件で判断する。
                 $extra["selectedMatches"] = (bool) val("SELECT EXISTS(SELECT 1$from AND c.id=?)", [...$params, $s]);
-                $extra["selected"] = project($c) + [
-                    "star" => (bool) one("SELECT 1 FROM bookmarks WHERE uid=? AND cid=?", [$uid, $s]),
-                ];
+                $extra["selected"] = $c;
             }
         }
     }
@@ -336,7 +251,6 @@ function view(array $p): array
 }
 function historyOf(array $c): array
 {
-    must(ownerOf($c));
     $ids = array_map("num", [$c["id"], ...$c["merged"] ?? []]);
     $log = rows(
         "SELECT cid,version,at,performed AS date,department,author,title,description AS text,changed FROM history WHERE cid IN (" .
@@ -373,21 +287,15 @@ function printData(array $p): array
 }
 function readOperation(string $op, array $p): array
 {
-    global $u;
     if ($op === "boot") {
-        return userInfo() + ($u["must_change"] ? [] : directory());
+        return directory() + ["today"=>today()];
     }
-    must(!$u["must_change"], "先にパスワードを変更してください。");
     if ($op === "view") {
         return view($p);
     }
-    if ($op === "admin") {
-        must($u["role"] === ADMIN);
-        return directory() + [
-            "audit" => rows(
-                "SELECT a.*,u.login FROM audit a LEFT JOIN users u ON a.uid=u.id ORDER BY a.id DESC LIMIT 100",
-            ),
-        ];
+    if ($op === "trash") {
+        return ["items"=>rows("SELECT id,version,json_extract(body,'$.title') AS title FROM cases
+            WHERE status='取消' AND json_extract(body,'$.merge')=0 AND json_extract(body,'$.priorStatus') IS NOT NULL ORDER BY stamp DESC")];
     }
     if ($op === "changes") {
         return changeLog(loadCase(idOf($p)), idOf($p, "version"));
@@ -398,45 +306,36 @@ function readOperation(string $op, array $p): array
     if ($op === "detail") {
         $c = loadCase(idOf($p));
         return [
-            "item" => project($c) + [
-                "star" => (bool) one("SELECT 1 FROM bookmarks WHERE uid=? AND cid=?", [$u["id"], $c["id"]]),
-            ],
+            "item" => $c,
         ];
     }
     if ($op === "suggest") {
-        must(worker());
         $q = normal(txt($p, "title", false));
         $m = num($p["m"] ?? 0);
         $skip = num($p["skip"] ?? 0);
         return [
             "results" => rows(
-                "SELECT c.id,c.version,json_extract(body,'$.title') AS title FROM cases c WHERE c.dept=? AND c.id!=? AND c.status NOT IN ('終結','取消') AND
+                "SELECT c.id,c.version,json_extract(body,'$.title') AS title FROM cases c WHERE c.id!=? AND c.status NOT IN ('終結','取消') AND
         ((?!='' AND instr(c.public_text,?)>0) OR (?!=0 AND EXISTS(SELECT 1 FROM links l WHERE l.cid=c.id AND l.member=?))) ORDER BY c.id DESC LIMIT 8",
-                [$u["dept"], $skip, $q, $q, $m, $m],
+                [$skip, $q, $q, $m, $m],
             ),
         ];
     }
     fail("不明な操作です。", 400);
 }
 
-// 履歴の明細は現在の主担当課だけに返す。所管替え前の版は課内限定情報を除外する。
 function changeLog(array $c, int $version): array
 {
-    must(ownerOf($c));
     $id = $c["id"];
     $row = one("SELECT * FROM history WHERE cid=? AND version=?", [$id, $version]);
     valid($row !== null, "指定した版がありません。");
     $new = dec($row["snapshot"]);
     $old = dec(val("SELECT snapshot FROM history WHERE cid=? AND version=?", [$id, $version - 1]) ?: "{}");
-    $describe = function (array $a, string $k) use ($c): string {
+    $describe = function (array $a, string $k): string {
         if (!$a) {
             return "";
         }
-        $same = $a["did"] === $c["did"];
-        if ($k === "memo" && !$same) {
-            return "旧課の限定情報";
-        }
-        if ($k === "uid") {
+        if ($k === "owner") {
             return $a["owner"] ?: "担当未定";
         }
         if ($k === "did") {
@@ -489,9 +388,7 @@ function changeLog(array $c, int $version): array
                     $e["exNote"] .
                     $e["why"];
                 $part[] = $e["verified"] ? "照合済" : "未照合";
-                if ($same) {
-                    $part[] = $e["source"] . " " . $e["draftText"] . " " . $e["minutes"];
-                }
+                $part[] = $e["source"] . " " . $e["draftText"] . " " . $e["minutes"];
                 $out[] = implode("\n", $part);
             }
             return implode("\n\n", $out);
