@@ -56,7 +56,9 @@ function flagInfo(c) {
   if (f.includes('arrived')) return ['回答確認', 'sky'];
   if (f.includes('today')) return [c.nd === today ? '本日確認' : '要確認', 'gold'];
   if (f.includes('stale')) return ['進展なし', 'gold'];
-  if (f.includes('draft')) return ['仮登録', 'grey'];
+  if (c.status === '仮登録') return ['仮登録', 'grey'];
+  if (f.includes('draft')) return ['議員未確認', 'gold'];
+  if (f.includes('unassigned')) return ['担当未定', 'gold'];
   if (f.includes('waiting')) return ['回答待ち', 'purple'];
   if (f.includes('soon')) return ['期限間近', 'gold'];
   return [c.status, c.status === '保留' ? 'grey' : 'mint'];
@@ -137,7 +139,7 @@ function modal(title, content, submit = '', handler = null, extra = '', cancel =
   formAction = handler;
   if (!dlg.open) lastFocus = document.activeElement;
   dlg.innerHTML = `<form><div class="dialogtop"><h2 id="dialogTitle">${esc(title)}</h2>${ib('close', 'x', '閉じる')}</div><div class="dialogbody">${content}</div>
- ${submit || extra ? `<div class="dialogfoot"><div id="err" role="alert"></div>${extra}${btn('close', cancel, '', 'bare')}${submit ? `<button class="btn" type="submit">${esc(submit)}</button>` : ''}</div>` : ''}</form>`;
+ ${submit || extra ? `<div class="dialogfoot"><div id="err" role="alert"></div>${extra}${cancel ? btn('close', cancel, '', 'bare') : ''}${submit ? `<button class="btn" type="submit">${esc(submit)}</button>` : ''}</div>` : ''}</form>`;
   dlg.setAttribute('aria-labelledby', 'dialogTitle');
   if (!dlg.open) dlg.showModal();
   else dlg.querySelector('.dialogbody').scrollTop = 0;
@@ -289,6 +291,7 @@ function gate(msg = '', change = false) {
   ++seq;
   ++idleGen;
   clearTimeout(idle);
+  titleObserver.disconnect();
   closeModal();
   document.body.className = 'locked';
   for (const id of ['#main', '#sidebar', '#header', '#dialog', '#paper', '#popup', '#toast'])
@@ -303,8 +306,8 @@ function gate(msg = '', change = false) {
   lastFocus = null;
   $('#gate').innerHTML = `<section class="signin"><div class="gatehead">${logo}議会ノート</div>
  <div class="city">${town}</div><h1>${change ? 'パスワードの設定' : 'ログイン'}</h1>
- <p class="sub">${change ? '初回パスワードを変更してください。' : '議会後の懸案事項を記録し、次の対応を確認できます。'}</p>
- <form id="auth" class="stack">${change ? passFields() : field('login', 'ログインID', '<input class="input" name="login" autocomplete="username" required maxlength="48">') + passwordInput('password', 'パスワード')}
+ <p class="sub">${change ? 'ログインに使った初回パスワードをもう一度入力し、新しいパスワードを設定します。' : '議会後の懸案事項を記録し、次の対応を確認できます。'}</p>
+ <form id="auth" class="stack">${change ? passFields(true) : field('login', 'ログインID', '<input class="input" name="login" autocomplete="username" required maxlength="48">') + passwordInput('password', 'パスワード')}
  <div id="failure" role="alert" class="danger">${esc(msg)}</div><button class="btn" type="submit">${change ? '変更してはじめる' : 'ログイン'}${icon('right')}</button>
  ${change ? btn('logout', 'ログイン画面に戻る') : ''}</form></section>`;
   $('#auth').onsubmit = async (ev) => {
@@ -332,11 +335,11 @@ function passwordInput(name, title, newPw = false) {
     `<input class="input" name="${name}" type="password" required autocomplete="${newPw ? 'new-password' : 'current-password'}" ${newPw ? 'minlength="12"' : ''} maxlength="72">`,
   );
 }
-function passFields() {
+function passFields(firstLogin = false) {
   return (
-    passwordInput('current', '現在のパスワード') +
-    passwordInput('password', '新しいパスワード（12文字以上）', true) +
-    passwordInput('confirm', 'もう一度入力', true)
+    passwordInput('current', firstLogin ? '初回パスワード' : '現在のパスワード') +
+    passwordInput('password', '新しいパスワード（12文字以上・72バイト以内）', true) +
+    passwordInput('confirm', '新しいパスワードを再入力', true)
   );
 }
 async function boot() {
@@ -369,7 +372,7 @@ async function boot() {
   $('#gate').replaceChildren();
 }
 async function loadView(opts = {}) {
-  const ticket = ++seq;
+  const ticket = opts.ticket ?? ++seq;
   if (admin()) {
     const data = await api('admin');
     if (ticket !== seq) return;
@@ -378,6 +381,12 @@ async function loadView(opts = {}) {
     return;
   }
   const params = { ...ui };
+  // 検索結果が確定するまで、表示中の案件と操作対象を一致させておく。
+  const searching = opts.search !== undefined;
+  if (searching) {
+    if (ui.page !== 'cases') Object.assign(params, { page: 'cases', filters: {}, cat: 'all' });
+    Object.assign(params, { q: opts.search, inside: false, keep: false, offset: 0, tab: 'info' });
+  }
   if (!opts.keep && !opts.jump) params.selected = null;
   const data = await api('view', params);
   if (ticket !== seq) return;
@@ -385,7 +394,12 @@ async function loadView(opts = {}) {
     const fresh = await api('boot');
     if (ticket !== seq) return;
     meta = fresh;
-    if (!ui.session && meta.terms[0]) ui.session = meta.terms[0].id;
+  }
+  if (searching) ui = params;
+  if (!ui.session && meta.terms[0]) {
+    ui.session = meta.terms[0].id;
+    // 会期がないままログインした職員が、最初の会期を点検する場合は対象課も取り直す。
+    if (ui.page === 'audit' && !ui.inspect) return loadView(opts);
   }
   today = data.today;
   board = data;
@@ -401,7 +415,7 @@ async function loadView(opts = {}) {
     ui.tab = 'info';
     ui.inside = false;
   }
-  render(opts.partial);
+  render(searching);
   if (ui.tab === 'logs') loadLogs().catch(showError);
   if (opts.scroll && $('.listbody')) $('.listbody').scrollTop = opts.scroll;
   if (opts.jump) $('.caserow.selected')?.scrollIntoView({ block: 'nearest' });

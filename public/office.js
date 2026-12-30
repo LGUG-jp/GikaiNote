@@ -5,27 +5,28 @@ const sections = [
   ['directory', 'group', '議員・会派'],
   ['logs', 'history', '監査ログ'],
 ];
-const setupButton = (type, text, rec = null) =>
-  btn('setup', text, rec ? 'edit' : 'plus', rec ? 'bare' : 'soft', type + '|' + (rec?.id || 0));
+const setupButton = (type, text, rec = null, primary = false) =>
+  btn('setup', text, rec ? 'edit' : 'plus', rec ? 'bare' : primary ? 'btn' : 'soft', type + '|' + (rec?.id || 0));
 function managePage() {
   const s = ui.section;
   $('#header').innerHTML =
     `<div class="brand">${ib('menu', 'menu', 'メニューを切り替え')}${navLogo}</div>${tag('システム管理', 'purple')}
  <div class="tools"><button class="account" data-act="profile" aria-label="アカウントとログアウト"><span class="avatar">${esc(who.name[0])}</span><span class="identity"><b>${esc(who.name)}</b><small>管理者</small></span>${icon('down', 18)}</button></div>`;
   $('#sidebar').innerHTML =
-    `<div class="mobilebrand">${navLogo}${ib('menu', 'x', '閉じる')}</div>${sections.map(([key, k, t]) => btn('section', t, k, 'nav ' + (s === key ? 'active' : ''), key).replace(t, '<span>' + t + '</span>')).join('')}<div class="asidebottom">${town}${btn('profile', 'アカウント', 'setting', 'demo').replace('アカウント', '<span>アカウント</span>')}</div>`;
+    `<div class="mobilebrand">${navLogo}${ib('menu', 'x', '閉じる')}</div>
+ ${sections.map(([key, k, t]) => `<button class="nav ${s === key ? 'active' : ''}" title="${t}" data-act="section" data-v="${key}" ${s === key ? 'aria-current="page"' : ''}>${icon(k, 19)}<span>${t}</span></button>`).join('')}
+ <div class="asidebottom">${town}${btn('profile', 'アカウント', 'setting', 'demo').replace('アカウント', '<span>アカウント</span>')}</div>`;
   const d = meta.departments,
     users = meta.users,
     mem = meta.members.filter((m) => m.id);
-  const checked = users.some((x) => x.role === '管理職' && x.active);
   function start() {
     const list = [
       ['department', '所属課', '職員が所属する課を登録します。', d.length, 'office', '課を追加'],
       [
         'user',
         '管理職のアカウント',
-        '担当変更や終結を行う職員を登録します。',
-        checked ? users.filter((u) => u.role === '管理職' && u.active).length : 0,
+        '課ごとに、担当変更や終結を行う管理職を登録します。',
+        users.filter((u) => u.role === '管理職' && u.active).length,
         'person',
         '利用者を追加',
       ],
@@ -45,12 +46,24 @@ function managePage() {
         'calendar',
         '会議を追加',
       ],
-      ['member', '議員名簿', '発言時の氏名と会派が案件に残ります。', mem.length, 'group', '議員を追加'],
+      ['member', '議員名簿', '会派を指定する場合は、先に会派を追加します。', mem.length, 'group', '議員を追加'],
     ];
     const total = list.filter((r) => r[3]).length;
-    return `<div class="setupintro"><div><span class="sub">運用の準備　${total} / 5</span><h2>${total === 5 ? '職員用の台帳を使えます' : '議会ノートを使い始める'}</h2>${sub(total === 5 ? 'ログアウトして作成した職員のIDで開き、案件を登録します。' : 'まずは1課・1会議から始められます。管理者の画面には業務データは表示されません。')}</div>${town}</div>
-   ${list.map(([key, t, desc, n, k, label], i) => `<div class="setuprow"><span class="topic ${n ? 'mint' : 'sky'}">${icon(n ? 'check' : k, 24)}</span><div class="grow"><b>${i + 1}.　${t}</b> ${n ? tag(n + '件', 'mint') : ''}${sub(desc)}</div>${setupButton(key, label)}</div>`).join('')}
-   <div class="row wrap" style="margin-top:20px">${setupButton('party', '会派を追加')}${btn('logout', 'ログアウト', 'back', 'outline')}</div>`;
+    const next = list.findIndex((r) => !r[3]);
+    const missing = d.filter((x) => !x.hasManager).length;
+    const title = next < 0 ? '職員用のIDで案件を登録できます' : (total ? '次は' : 'まずは') + '「' + list[next][5] + '」';
+    const hint = next < 0
+      ? '管理者は案件を閲覧・登録できません。ログアウトして職員用のIDで入り直します。'
+      : '管理者はここで台帳を準備します。案件の登録には職員用のIDを使います。';
+    return `<div class="setupintro"><div><span class="sub">運用の準備　${total} / ${list.length}</span>
+      <h2>${title}</h2>${sub(hint)}</div>${next < 0 ? btn('logout', 'ログアウト', 'back', 'btn') : town}</div>
+      ${missing && missing < d.length ? `<div class="msg between wrap">管理職が不在の課が${missing}課あります。${btn('section', '所属課を確認', 'office', 'bare', 'org')}</div>` : ''}
+      ${list.map(([key, t, desc, n, k, label], i) => `<div class="setuprow" ${i === next ? 'aria-current="step"' : ''}>
+        <span class="topic ${n ? 'mint' : 'sky'}">${icon(n ? 'check' : k, 24)}</span>
+        <div class="grow"><b>${i + 1}.　${t}</b> ${n ? tag(n + '件', 'mint') : ''}${sub(desc)}</div>
+        <div class="row wrap">${key === 'member' ? setupButton('party', '会派を追加') : ''}${setupButton(key, label, null, i === next)}</div>
+      </div>`).join('')}
+      ${next < 0 ? '' : `<div class="row setup-exit">${btn('logout', 'ログアウト', 'back', 'outline')}</div>`}`;
   }
   function org() {
     const missingReceivers = d.filter((x) => !x.canReceive).length;
@@ -166,7 +179,7 @@ const actionNames = {
 function setup(v) {
   const [op, id] = v.split('|');
   const obj = { user: meta.users, member: meta.members, term: meta.terms, cutoff: [meta.settings] }[op]?.find(
-    (r) => r.id === +id,
+    (r) => r.id !== 0 && r.id === +id,
   );
   const name = (title, example = '') => inp('name', title, obj?.name, true, 'text', example);
   const pickDepts = (ids = [], disable = false) =>
@@ -246,6 +259,8 @@ function setup(v) {
           `<div class="pw">${esc(r.password)}</div>`,
         '控えました',
         () => closeModal(),
+        '',
+        '',
       );
     } else {
       closeModal();
