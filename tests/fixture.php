@@ -38,6 +38,7 @@ atomic(function () use ($db) {
     $task = [
         "did" => 2,
         "dept" => "財政課",
+        "sender" => 1,
         "job" => "経費を試算してください",
         "due" => plus(2),
         "person" => "",

@@ -56,7 +56,7 @@ function inlineSetup(op) {
 function setup(value, back) {
   const [op, raw] = value.split('|'), id = Number(raw||0);
   const [title, list] = catalogs[op] || ['点検基準日',''];
-  const obj = list ? meta[list].find(x=>x.id===id) : meta.settings;
+  const obj = list ? (id > 0 ? meta[list].find(x=>x.id===id) : null) : meta.settings;
   const version = obj?.version ?? meta.catalog;
   if (op==='meeting' && !meta.terms.length && !back)
     return modal('会期を先に登録してください',btn('setup','会期を追加','plus','btn','term'));

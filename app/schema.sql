@@ -30,9 +30,11 @@ CREATE TABLE links(cid INTEGER REFERENCES cases,sid INTEGER REFERENCES statement
 CREATE INDEX link_member ON links(member,cid);
 CREATE INDEX link_party ON links(party,cid);
 CREATE INDEX link_meet ON links(meet,cid);
-CREATE TABLE requests(cid INTEGER REFERENCES cases, seq INTEGER,dept INTEGER REFERENCES departments,person TEXT,
+CREATE TABLE requests(cid INTEGER REFERENCES cases, seq INTEGER,dept INTEGER REFERENCES departments,
+ sender INTEGER REFERENCES departments,person TEXT,
  state TEXT NOT NULL,due TEXT NOT NULL,words TEXT NOT NULL,PRIMARY KEY(cid,seq));
 CREATE INDEX received ON requests(dept,state,cid);
+CREATE INDEX sent ON requests(sender,state,cid);
 CREATE TABLE deadlines(cid INTEGER REFERENCES cases,due TEXT NOT NULL);
 CREATE INDEX by_case ON deadlines(cid,due);
 CREATE TABLE history(

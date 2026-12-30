@@ -68,6 +68,8 @@ async function test(){
     await p.locator('.draft-guide [data-act=voice]').click();
     await field('q').fill('延長を検討できますか');
     await click('議員を追加');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
+    assert.equal(await field('name').inputValue(),'');
     await field('name').fill('中村');
     await click('保存する');
     await field('q').waitFor();
@@ -100,9 +102,28 @@ async function test(){
     }
     await p.locator('#header [data-act=settings]').click();
     await click('議員を追加');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
+    assert.equal(await field('name').inputValue(),'');
+    await click('保存する');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
+    assert.equal(await field('name').evaluate(el=>el.validity.valueMissing),true);
     await field('name').fill('佐藤');
     await click('保存する');
     await button(dialog(p),'佐藤').waitFor();
+    await click('佐藤');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を変更');
+    assert.equal(await field('name').inputValue(),'佐藤');
+    await click('キャンセル');
+    await p.locator('#header [data-act=settings]').click();
+    await click('会派を追加');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'会派を追加');
+    assert.equal(await field('name').inputValue(),'');
+    await click('保存する');
+    assert.equal(await p.locator('#dialogTitle').textContent(),'会派を追加');
+    assert.equal(await field('name').evaluate(el=>el.validity.valueMissing),true);
+    await field('name').fill('新政会');
+    await click('保存する');
+    await button(dialog(p),'新政会').waitFor();
     assert.deepEqual(errors,[]);
     console.log('desktop and mobile OK');
   } catch(e) {

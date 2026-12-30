@@ -102,12 +102,13 @@ function verifyDatabase(PDO $db, bool $full = false): bool
             ],
         ],
         "requests" => [
-            ["cid", "seq", "dept", "person", "state", "due", "words"],
+            ["cid", "seq", "dept", "sender", "person", "state", "due", "words"],
             ["cid", "seq"],
             [["cid", "seq"]],
             [
                 [["cid"], "cases", ["id"]],
                 [["dept"], "departments", ["id"]],
+                [["sender"], "departments", ["id"]],
             ],
         ],
         "deadlines" => [["cid", "due"], [], [], [[["cid"], "cases", ["id"]]]],

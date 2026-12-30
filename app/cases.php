@@ -174,10 +174,11 @@ function saveCase(
         if (in_array($t["state"], ["回答済", "差戻し"], true)) {
             $arrived = true;
         }
-        sql("INSERT INTO requests VALUES(?,?,?,?,?,?,?)", [
+        sql("INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)", [
             $id,
             $i,
             $t["did"],
+            $t["sender"] ?? $c["did"],
             $t["person"] ?: null,
             $t["state"],
             $t["due"],

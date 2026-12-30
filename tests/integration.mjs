@@ -88,6 +88,9 @@ try {
   assert.equal((await b('view',{page:'home',cat:'focus'})).total,1);
   const {id:dept}=await b('department',{name:'教育課'});
   const {id:other}=await b('department',{name:'財政課'});
+  await b('member',{name:'',party:1},422);
+  await b('member',{name:'未確認',party:1},422);
+  await b('party',{name:''},422);
   const {id:m}=await b('member',{name:'山田',party:1});
   const old=r;
   r=await b('rename',{...r,title:'図書館',dept,owner:'田中'});
@@ -106,7 +109,31 @@ try {
   r=await b('finish',{...r,decision:'実施',reason:'確認済',result:'実施済',closed:today});
   r=await a('reopen',{...r,next:'再確認',nd:today,why:'追加'});
   r=await a('offer',{...r,dest:other,why:'変更'});
+  // 所管替え提案中: 出発課(教育課)の「出した依頼」には過去の他課依頼と所管替えの両方が表示される。
+  const beforeAcceptOut=await a('view',{page:'requests',req:'out',requestDept:dept});
+  assert.equal(beforeAcceptOut.total,1);
+  assert.equal(beforeAcceptOut.transfers.length,1);
+  const beforeAcceptIn=await b('view',{page:'requests',req:'in',requestDept:other});
+  assert.equal(beforeAcceptIn.total,1);
+  assert.equal(beforeAcceptIn.transfers.length,1);
   r=await b('accept',r);
+  // 所管替え後も、出した依頼は現在の主担当課(財政課)ではなく依頼時点の依頼元(教育課)に表示される。
+  const afterAcceptSender=await a('view',{page:'requests',req:'out',requestDept:dept});
+  assert.equal(afterAcceptSender.total,1);
+  assert.equal(afterAcceptSender.items[0].tasks[0].sender,dept);
+  assert.equal(afterAcceptSender.transfers.length,0);
+  const afterAcceptNewOwner=await b('view',{page:'requests',req:'out',requestDept:other});
+  assert.equal(afterAcceptNewOwner.total,0);
+  assert.equal(afterAcceptNewOwner.transfers.length,0);
+  // 新主担当課(財政課)から別課へ所管替え提案しても、所管替えの出発課と過去の他課依頼の依頼元は区別される。
+  r=await b('offer',{...r,dest:dept,why:'再確認のため'});
+  const reOfferOtherOut=await b('view',{page:'requests',req:'out',requestDept:other});
+  assert.equal(reOfferOtherOut.total,0);
+  assert.equal(reOfferOtherOut.transfers.length,1);
+  const reOfferDeptOut=await a('view',{page:'requests',req:'out',requestDept:dept});
+  assert.equal(reOfferDeptOut.total,1);
+  assert.equal(reOfferDeptOut.transfers.length,0);
+  r=await a('decline',{...r,why:'現行所管のまま継続'});
   assert.equal((await a('detail',r)).item.memo,'共有');
   r=await b('cancel',{...r,reason:'誤登録'});
   assert.equal((await b('trash')).items.length,1);

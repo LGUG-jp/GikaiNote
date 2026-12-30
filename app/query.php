@@ -201,7 +201,7 @@ function view(array $p): array
     if ($page === "requests") {
         $did = num($p["requestDept"] ?? 0);
         $incoming = ($p["req"] ?? "in") === "in";
-        $column = $incoming ? "r.dept" : "c.dept";
+        $column = $incoming ? "r.dept" : "r.sender";
         $access = $did ? "$column=$did" : "1";
         $join = " JOIN (SELECT c.id AS cid,r.seq,r.due,r.state IN ('確認済','取消') AS inactive FROM requests r JOIN cases c ON c.id=r.cid WHERE $access) x ON x.cid=c.id";
         $where = "c.status!='取消'";

@@ -78,6 +78,7 @@ function configure(string $op, array $p): array
             return ["id" => lastId()];
         case "member":
             $name = txt($p, "name", true, 70);
+            valid($name !== "未確認", "「未確認」は議員名として登録できません。");
             $party = idOf($p, "party");
             valid((bool) one("SELECT id FROM parties WHERE id=?", [$party]));
             if (!$id) {
