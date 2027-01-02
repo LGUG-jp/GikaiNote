@@ -300,6 +300,36 @@ module.exports = async (url) => {
     assert.equal(await toggle.innerText(), '折りたたむ');
     await click('close');
 
+    // 回帰9: サロゲートペア含む10,000字は切り捨てられず保存でき、10,001字は全文を欄に残してエラー表示
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路（改）' }).click();
+    await p.locator('.detail [data-a=edit]').click();
+    const overText = 'あ'.repeat(10000) + '終';
+    await p.fill('dialog form[data-f=save] [name=reply]', overText);
+    await p.click('dialog form[data-f=save] button.primary');
+    await p.locator('dialog form[data-f=save] .hint').filter({ hasText: '10,000文字以内' }).waitFor();
+    assert.equal(await p.inputValue('dialog form[data-f=save] [name=reply]'), overText);
+    const exact10k = 'あ'.repeat(9998) + '𠮷終';
+    await p.fill('dialog form[data-f=save] [name=reply]', exact10k);
+    await submit('dialog form[data-f=save]');
+    assert.ok((await p.innerText('.detail details')).endsWith('𠮷終'));
+    await click('close');
+
+    // 回帰10: 詳細を開いたまま表示幅を狭めてもメモの高さと「さらに表示」が自動再計算される
+    await p.setViewportSize({ width: 1366, height: 900 });
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
+    const mediumMemo = '幅変化テスト用のメモ本文です。'.repeat(7);
+    await p.fill('.detail form[data-f=memo] [name=memo]', mediumMemo);
+    await p.click('.detail form[data-f=memo] button.soft');
+    await p.locator('.detail p[role=status]').filter({ hasText: 'メモを保存しました' }).waitFor();
+    assert.equal(await p.locator('.detail .memoToggle').isHidden(), true);
+    await p.setViewportSize({ width: 320, height: 700 });
+    await p.locator('.detail .memoToggle').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('.detail .memoToggle').innerText(), 'さらに表示');
+    await p.locator('.detail .memoToggle').click();
+    assert.equal(await p.locator('.detail .memoToggle').innerText(), '折りたたむ');
+    await click('close');
+    await p.setViewportSize({ width: 1440, height: 900 });
+
     await p.setViewportSize({ width: 390, height: 844 });
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.setViewportSize({ width: 320, height: 700 });

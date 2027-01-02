@@ -2121,3 +2121,6 @@ body.busy button {
 .memoBox button.soft {
   margin-left: auto;
 }
+.memoToggle[hidden] {
+  display: none;
+}
