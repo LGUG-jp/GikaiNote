@@ -118,6 +118,78 @@ module.exports = async (url) => {
     await click('restore');
     await p.click('[data-a=tab][data-id="0"]');
     await p.waitForSelector('tbody [data-case]');
+    // 回帰1: 進捗要記入2件で絞り込み、1件目を詳細で記録した後に2件目へ進める
+    await p.click('[data-a=clear]');
+    for (const title of ['通学路', '公園']) {
+      await p.locator('tbody [data-a=detail]').filter({ hasText: title }).click();
+      await click('flag');
+    }
+    await count(2);
+    await click('needed');
+    assert.equal(await p.locator('tbody [data-case]').count(), 2);
+    const orderedTitles = await p.locator('tbody .bare').allTextContents();
+    await p.locator('tbody [data-a=detail]').first().click();
+    assert.match(await p.innerText('.detail .top'), /1 \/ 2/);
+    await p.fill('.detail textarea', '1件目の進捗');
+    await submit('.detail form');
+    await p.locator('.detail p[role=status]').filter({ hasText: '記録しました' }).waitFor();
+    assert.match(await p.innerText('.detail .top'), /1 \/ 2/);
+    await p.locator('.detail [aria-label="次の案件"]').click();
+    assert.match(await p.innerText('.detail .top'), /2 \/ 2/);
+    assert.equal(await p.innerText('.detail h2'), orderedTitles[1]);
+    await p.fill('.detail textarea', '2件目の進捗');
+    await submit('.detail form');
+    await click('close');
+    await count(0);
+    await p.click('[data-a=clear]');
+
+    // 回帰2: 未保存の進捗がある状態で完了を押すと確認が出て、元に戻すで下書きも復元される
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
+    await p.fill('.detail textarea', '未保存の進捗メモ');
+    await p.fill('.detail [name=due]', '2031-05-01');
+    await p.locator('.detail [data-a=finish]').click();
+    await p.locator('#ask .confirm').filter({ hasText: '未保存の進捗があります' }).waitFor();
+    await p.click('#ask [data-a=cancel]');
+    assert.equal(await p.inputValue('.detail textarea'), '未保存の進捗メモ');
+    assert.equal(await p.inputValue('.detail [name=due]'), '2031-05-01');
+    await p.locator('.detail [data-a=finish]').click();
+    await p.click('#ask [data-a=finishYes]');
+    await p.waitForSelector('body:not(.busy)');
+    await p.locator('#toast [data-a=undo]').click();
+    await p.waitForSelector('body:not(.busy)');
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
+    assert.equal(await p.inputValue('.detail textarea'), '未保存の進捗メモ');
+    assert.equal(await p.inputValue('.detail [name=due]'), '2031-05-01');
+    await p.fill('.detail textarea', '');
+    await p.fill('.detail [name=due]', '');
+    await click('close');
+
+    // 回帰3: サーバー登録後に応答だけ落ちた再送で二重登録されず、入力変更後は新規登録できる
+    const beforeCount = await p.locator('tbody [data-case]').count();
+    let dropOnce = true;
+    await p.route('**/api.php', async (route) => {
+      const body = route.request().postData() || '';
+      if (dropOnce && body.includes('"op":"save"')) {
+        dropOnce = false;
+        await route.fetch();
+        return route.abort('failed');
+      }
+      return route.continue();
+    });
+    await click('add');
+    await p.fill('dialog [name=title]', '再送テスト案件');
+    await submit('[data-f=save]');
+    await p.waitForSelector('dialog .error');
+    await submit('[data-f=save]');
+    await p.locator('dialog .error').filter({ hasText: '保存済み' }).waitFor();
+    await p.fill('dialog [name=title]', '再送テスト案件・別件');
+    await submit('[data-f=save]');
+    await p.unroute('**/api.php');
+    await p.reload();
+    await p.waitForSelector('tbody [data-case]');
+    assert.equal(await p.locator('tbody [data-case]').count(), beforeCount + 2);
+    assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件$/ }).count(), 1);
+    assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件・別件$/ }).count(), 1);
     assert.deepEqual(errors, []);
     console.log('Chromium OK');
   } catch (e) {

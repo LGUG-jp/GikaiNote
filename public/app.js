@@ -429,11 +429,13 @@ const head = (t) => `<div class="row apart"><h2>${t}</h2>${textBtn('close', '閉
 function showDetail(id, fresh = false) {
   const x = get(id);
   opened = id;
-  if (fresh || !queue.includes(id))
-    queue = groups()
+  queue = queue.filter((n) => get(n) && status(get(n)) === status(x));
+  if (fresh || !queue.includes(id)) {
+    const next = groups()
       [status(x)].filter((y) => status(y) || !filters.needed || y.needed)
       .map((y) => y.id);
-  if (!queue.includes(id)) queue = [id];
+    queue = next.includes(id) ? next : [id, ...next];
+  }
   const pos = queue.indexOf(id);
   modal(
     `<div class="reader"><aside class="rail"><h3>${tabnames[status(x)]}　<span class="sub">${queue.length}件</span></h3>${queue
@@ -555,11 +557,21 @@ function newMeet() {
 }
 
 let csrf = '',
-  busy = false;
+  busy = false,
+  pendingToken = null;
 async function api(op, params = {}) {
-  const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
-    v.toString(16).padStart(2, '0'),
-  ).join('');
+  const write = op !== 'session' && op !== 'boot';
+  const key = write ? JSON.stringify([op, catalog, params]) : '';
+  let token = '';
+  if (write) {
+    if (pendingToken && pendingToken.key === key) token = pendingToken.token;
+    else {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
+        v.toString(16).padStart(2, '0'),
+      ).join('');
+      pendingToken = { key, token };
+    }
+  }
   const res = await fetch('api.php', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Gikai': '1', 'X-CSRF': csrf },
@@ -568,6 +580,7 @@ async function api(op, params = {}) {
   const r = await res.json();
   if (r.csrf) csrf = r.csrf;
   if (!res.ok) throw new Error(r.error || '保存できませんでした。');
+  if (write) pendingToken = null;
   return r;
 }
 async function run(fn) {
@@ -647,9 +660,14 @@ function commit(s, can = false) {
   notify(s, can);
 }
 
+const hasLogDraft = (x) => {
+  const d = drafts[x.id];
+  return !!(d && (val(d.note) || (d.due !== undefined && d.due !== x.due)));
+};
 async function change(x, a) {
+  const draft = a !== 'flag' && drafts[x.id] ? { ...drafts[x.id] } : null;
   const y = await saveCase(a, x);
-  undo = { id: y.id, version: y.version };
+  undo = { id: y.id, version: y.version, draft };
   if (a !== 'flag') delete drafts[y.id];
   commit(
     a === 'restore' ? (y.done ? '完了案件' : '未完了案件') + 'に戻しました' : y.logs.at(-1)[1] + 'しました',
@@ -786,8 +804,25 @@ document.addEventListener('click', (e) => {
         keepTablePosition(results);
         $('.inline [name=note]')?.focus();
         break;
-      case 'flag':
       case 'finish':
+        if (hasLogDraft(x)) {
+          question(
+            '未保存の進捗があります',
+            '「' +
+              x.title +
+              '」には記録していない進捗または次回確認日の変更があります。入力内容を破棄して完了にしますか？',
+            'finishYes',
+            '破棄して完了',
+            id,
+          );
+          break;
+        }
+        await change(x, 'finish');
+        break;
+      case 'finishYes':
+        await change(x, 'finish');
+        break;
+      case 'flag':
       case 'reopen':
       case 'restore':
       case 'deleteYes':
@@ -804,7 +839,9 @@ document.addEventListener('click', (e) => {
         break;
       case 'undo':
         if (undo && get(undo.id)?.version === undo.version) {
-          await saveCase('undo', get(undo.id));
+          const { id: targetId, draft } = undo;
+          await saveCase('undo', get(targetId));
+          if (draft) drafts[targetId] = draft;
           undo = null;
           commit('元に戻しました');
         }
@@ -815,8 +852,14 @@ document.addEventListener('click', (e) => {
 function saveDraft(e) {
   const f = e.target.form;
   if (!f) return;
+  pendingToken = null;
   if (f.dataset.f === 'quick') quickDraft = Object.fromEntries(new FormData(f));
-  if (f.dataset.f === 'log') drafts[f.dataset.id] = Object.fromEntries(new FormData(f));
+  if (f.dataset.f === 'log') {
+    const d = Object.fromEntries(new FormData(f)),
+      x = get(f.dataset.id);
+    if (x && !val(d.note) && d.due === x.due) delete drafts[f.dataset.id];
+    else drafts[f.dataset.id] = d;
+  }
   if (f.querySelector('.hint')) f.querySelector('.hint').textContent = '';
 }
 document.addEventListener('input', saveDraft);
@@ -875,7 +918,7 @@ document.addEventListener('submit', (e) => {
       inline = 0;
       if (dlg.open && opened === x.id) {
         keepTablePosition(render);
-        showDetail(x.id, true);
+        showDetail(x.id);
         const node = dlg.querySelector('.timeline');
         node.insertAdjacentHTML('beforebegin', '<p role="status" class="green">記録しました</p>');
       } else commit(values.note ? '進捗を記録しました' : '次回確認日を変更しました');
