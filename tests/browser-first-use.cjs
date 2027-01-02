@@ -232,6 +232,48 @@ module.exports = async (url) => {
     assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '共有フォルダ 2027/通学路');
     await click('flag');
     await p.click('[data-a=clear]');
+    // 回帰6: 詳細でメモを下書きしたまま編集→件名変更保存しても下書きが引き継がれて保存される
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路' }).click();
+    await p.fill('.detail form[data-f=memo] [name=memo]', '編集画面へ引き継ぐメモ');
+    await p.locator('.detail [data-a=edit]').click();
+    assert.equal(await p.inputValue('dialog form[data-f=save] [name=memo]'), '編集画面へ引き継ぐメモ');
+    await p.fill('dialog form[data-f=save] [name=title]', '通学路（改）');
+    await submit('dialog form[data-f=save]');
+    assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '編集画面へ引き継ぐメモ');
+    await click('close');
+    await p.reload();
+    await p.waitForSelector('tbody [data-case]');
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路（改）' }).click();
+    assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '編集画面へ引き継ぐメモ');
+
+    // 回帰7: メモ保存の応答待ち中は入力欄がreadOnlyになり追記分が消失しない
+    let releaseMemo;
+    const memoHeld = new Promise((resolve) => {
+      releaseMemo = resolve;
+    });
+    let holdOnce = true;
+    await p.route('**/api.php', async (route) => {
+      const body = route.request().postData() || '';
+      if (holdOnce && body.includes('"op":"memo"')) {
+        holdOnce = false;
+        const resp = await route.fetch();
+        await memoHeld;
+        return route.fulfill({ response: resp });
+      }
+      return route.continue();
+    });
+    await p.fill('.detail form[data-f=memo] [name=memo]', '応答待ち確認メモ');
+    await p.click('.detail form[data-f=memo] button');
+    await p.waitForSelector('.detail form[data-f=memo] [name=memo][readonly]');
+    await p.locator('.detail form[data-f=memo] [name=memo]').pressSequentially('・追記');
+    assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '応答待ち確認メモ');
+    releaseMemo();
+    await p.locator('.detail p[role=status]').filter({ hasText: 'メモを保存しました' }).waitFor();
+    await p.waitForSelector('.detail form[data-f=memo] [name=memo]:not([readonly])');
+    assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '応答待ち確認メモ');
+    await p.unroute('**/api.php');
+    await click('close');
+
     await p.setViewportSize({ width: 390, height: 844 });
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.setViewportSize({ width: 320, height: 700 });

@@ -503,7 +503,7 @@ function edit(x) {
  ${subPicker(v)}
  <label class="requirement"><input type="checkbox" name="needed" ${v.needed ? 'checked' : ''}>進捗要記入</label><label>次回確認日<input type="date" name="due" value="${v.due || ''}"></label>
  <details ${x ? 'open' : ''}><summary>質問・答弁（任意）</summary><label>質問<textarea name="ask" rows="2">${esc(v.ask)}</textarea></label><label>答弁<textarea name="reply" rows="2">${esc(v.reply)}</textarea></label></details>
- <label>メモ（任意）<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc(v.memo || '')}</textarea></label><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
+ <label>メモ（任意）<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc((x ? memoDrafts[x.id] : undefined) ?? v.memo ?? '')}</textarea></label><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
   bindSubs();
   dlg.querySelector('input').focus();
 }
@@ -929,8 +929,15 @@ document.addEventListener('submit', (e) => {
     }
     if (type === 'memo') {
       if (values.memo === (x.memo || '')) return err('メモに変更はありません。');
-      await saveCase('memo', x, { memo: values.memo });
-      delete memoDrafts[x.id];
+      const field = f.elements.memo;
+      field.readOnly = true;
+      let y;
+      try {
+        y = await saveCase('memo', x, { memo: values.memo });
+      } finally {
+        field.readOnly = false;
+      }
+      if (memoDrafts[x.id] !== undefined && val(memoDrafts[x.id]) === y.memo) delete memoDrafts[x.id];
       keepTablePosition(render);
       showDetail(x.id);
       const box = dlg.querySelector('.memoBox');
@@ -958,7 +965,14 @@ document.addEventListener('submit', (e) => {
     values.needed = !!f.elements.needed?.checked;
     if (values.subs.length && !values.dept) return err('メイン担当課を選択してください。');
     if (values.subs.includes(values.dept)) return err('メイン担当課をサブ担当課から外してください。');
-    const obj = await saveCase('save', x, values);
+    const memoField = f.elements.memo;
+    if (memoField) memoField.readOnly = true;
+    let obj;
+    try {
+      obj = await saveCase('save', x, values);
+    } finally {
+      if (memoField) memoField.readOnly = false;
+    }
     if (x && drafts[x.id] && drafts[x.id].due === x.due) drafts[x.id].due = obj.due;
     if (x) delete memoDrafts[x.id];
     if (!x) quickDraft = {};
