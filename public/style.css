@@ -728,7 +728,8 @@ tr:hover td {
   .inline {
     flex-wrap: wrap;
   }
-  .inline input {
+  .inline input,
+  .inline textarea {
     min-width: 100%;
   }
 }
@@ -1199,8 +1200,10 @@ dialog.large {
 .inline {
   flex-wrap: wrap;
 }
-.inline input.grow {
+.inline input.grow,
+.inline textarea.grow {
   min-width: 160px;
+  min-height: 40px;
 }
 .inline label {
   font-size: 13px;
@@ -1575,7 +1578,8 @@ body:has(dialog[open]) {
   .settings .record {
     font-size: 13px;
   }
-  .tablebox .inline input {
+  .tablebox .inline input,
+  .tablebox .inline textarea {
     min-width: 0;
     width: 100%;
   }
@@ -1930,7 +1934,8 @@ body:has(dialog[open]) {
   .tablebox .write {
     display: block;
   }
-  .tablebox .write .inline input {
+  .tablebox .write .inline input,
+  .tablebox .write .inline textarea {
     min-width: 0;
   }
   .controls .period {

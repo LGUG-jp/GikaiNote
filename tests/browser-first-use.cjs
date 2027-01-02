@@ -51,14 +51,14 @@ module.exports = async (url) => {
     const other = await browser.newPage();
     await other.goto(url);
     await other.click('[data-a=line]', { timeout: 4000 });
-    await other.fill('.inline input[name=note]', '別の部署');
+    await other.fill('.inline [name=note]', '別の部署');
     await click('line');
     await p.fill('.inline [name=note]', '報告済み');
     await submit('.inline');
     await count(0);
     await other.click('.inline button.primary');
     await other.waitForSelector('.error', { timeout: 4000 });
-    assert.equal(await other.inputValue('.inline input[name=note]'), '別の部署');
+    assert.equal(await other.inputValue('.inline [name=note]'), '別の部署');
     await other.reload();
     await other.waitForSelector('#needed');
     assert.match(await other.innerText('#needed'), /0件/);
@@ -193,22 +193,23 @@ module.exports = async (url) => {
     assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件$/ }).count(), 1);
     assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件・別件$/ }).count(), 1);
 
-    // 回帰4: 一覧の追記と詳細を往復したとき最新下書きと次回確認日が一覧側にも同期される
+    // 回帰4: 一覧の追記と詳細を往復したとき複数行の下書きと次回確認日が改行ごと一覧側へ同期・保存される
     const row = p.locator('tbody tr[data-case]').filter({ hasText: '公園' });
     await row.locator('[data-a=line]').click();
     await p.fill('.inline [name=note]', '調査中');
     await row.locator('[data-a=detail]').click();
     assert.equal(await p.inputValue('.detail textarea'), '調査中');
-    await p.fill('.detail textarea', '調査中・現地確認結果');
+    const multiline = '対象の管理番号（各行1件）\n104\n205';
+    await p.fill('.detail textarea', multiline);
     await p.fill('.detail [name=due]', '2031-06-15');
-    await click('close');
-    assert.equal(await p.inputValue('.inline [name=note]'), '調査中・現地確認結果');
+    await p.keyboard.press('Escape');
+    assert.equal(await p.inputValue('.inline [name=note]'), multiline);
     assert.equal(await p.inputValue('.inline [name=due]'), '2031-06-15');
     await submit('.inline');
     await p.reload();
     await p.waitForSelector('tbody [data-case]');
     await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
-    assert.match(await p.innerText('.detail .timeline .event >> nth=0'), /調査中・現地確認結果/);
+    assert.equal(await p.locator('.detail .timeline .event p').first().textContent(), multiline + ' 次回確認日を2031-06-15に変更');
     assert.match(await p.innerText('.detail'), /2031\/06\/15/);
     await click('close');
     assert.deepEqual(errors, []);

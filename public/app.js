@@ -291,7 +291,7 @@ function recent(a) {
 function compose(x, line = false) {
   const draft = drafts[x.id] || {},
     v = esc(draft.note || '');
-  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<input name="note" class="grow" aria-label="進捗" value="${v}" placeholder="進捗を入力して Enter">` : `<label>進捗を記録<textarea name="note" rows="2" placeholder="対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
+  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<textarea name="note" rows="1" class="grow" aria-label="進捗" placeholder="進捗を入力">${v}</textarea>` : `<label>進捗を記録<textarea name="note" rows="2" placeholder="対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
 }
 
 function col(k, t, width) {
