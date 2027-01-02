@@ -3,8 +3,8 @@ declare(strict_types=1);
 require __DIR__ . "/../app/core.php";
 require __DIR__ . "/../app/access.php";
 require __DIR__ . "/../app/cases.php";
-require __DIR__ . "/../app/workflow.php";
-require __DIR__ . "/../app/query.php";
+
+
 ini_set("display_errors", "0");
 header("Content-Type: application/json; charset=utf-8");
 header("Cache-Control: no-store, private");
@@ -38,33 +38,7 @@ try {
     $op = pick($p, "op", [
         "session",
         "boot",
-        "view",
-        "detail",
-        "history",
-        "changes",
-        "print",
-        "suggest",
-        "department",
-        "party",
-        "member",
-        "term",
-        "meeting",
-        "cutoff",
-        "create",
-        "termCheck",
-        "trash", "restore",
-        "review",
-        "update",
-        "speech",
-        "request",
-        "task",
-        "offer",
-        "decline",
-        "accept",
-        "rename",
-        "cancel",
-        "finish",
-        "reopen",
+        "master","remove","save","log","finish","reopen","deleteYes","restore","flag","undo",
     ]);
     $target = isset($p["id"]) ? idOf($p) : "";
     $db = dbOpen();
@@ -73,25 +47,19 @@ try {
         send([]);
     }
     must(hash_equals($_SESSION["csrf"], $_SERVER["HTTP_X_CSRF"] ?? ""), "接続を更新しました。もう一度操作してください。",419);
-    $read = in_array($op, ["boot", "view", "detail", "history", "changes", "trash", "suggest"], true);
+    $read = $op === "boot";
     $result = atomic(function () use ($op, $p, $read) {
         if ($read) {
-            return readOperation($op, $p);
+            return catalog() + ["data"=>readCases()];
         }
-        if ($op === "print") {
-            return printData($p);
-        }
+        must(idOf($p,"catalog") === val("SELECT version FROM catalog"), "設定が更新されました。最新の台帳を確認してください。",409);
         $token = txt($p, "token", true, 64);
         valid(preg_match('/^[a-f0-9]{32}$/D', $token) === 1);
         $done = one("SELECT * FROM handled WHERE token=?", [$token]);
         if ($done) {
             fail("この操作は保存済みです。再読込して結果を確認してください。", 409);
         }
-        $setting = in_array($op, ["department", "party", "member", "term", "meeting", "cutoff"], true);
-        $r = $setting ? configure($op, $p) : mutate($op, $p);
-        if ($setting) {
-            sql("UPDATE catalog SET version=version+1");
-        }
+        $r = in_array($op, ["master","remove"], true) ? configure($op, $p) : mutate($op, $p);
         sql("INSERT INTO handled VALUES(?,?,?,?)", [$token, $op, $r["id"] ?? null, stamp()]);
         audit($op, $r["id"] ?? "");
         return $r;

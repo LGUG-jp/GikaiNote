@@ -1,419 +1,171 @@
 <?php
 declare(strict_types=1);
-function normal(string $s): string
+
+function catalog(): array
 {
-    static $map;
-    $map ??= array_combine(
-        preg_split(
-            "//u",
-            "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ",
-            -1,
-            PREG_SPLIT_NO_EMPTY,
-        ),
-        str_split("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
-    );
-    return strtolower(strtr(preg_replace("/\s+/u", "", $s), $map));
+    $items = ["meet" => [], "dept" => [], "who" => []];
+    foreach (rows("SELECT id,kind,name,abbr,id%8 AS color FROM items ORDER BY id DESC") as $row) {
+        $items[$row["kind"]][] = $row;
+    }
+    return ["masters" => $items, "catalog" => val("SELECT version FROM catalog")];
 }
-function openCase(array $c): bool
+
+function item(string $kind, int $id): void
 {
-    return in_array($c["status"], OPEN_STATES, true);
+    valid((bool)val("SELECT 1 FROM items WHERE kind=? AND id=?", [$kind,$id]), "設定項目を確認してください。");
 }
-function pending(array $t): bool
+
+function configure(string $op, array $p): array
 {
-    return in_array($t["state"], ["未引受", "引受済"], true);
-}
-function outstanding(array $c): bool
-{
-    foreach ($c["tasks"] as $t) {
-        if (!in_array($t["state"], ["取消", "確認済"], true)) {
-            return true;
-        }
+    $kind = pick($p, "kind", ["dept","meet","who"]);
+    $id = idOf($p);
+    if ($id) {
+        item($kind, $id);
     }
-    return false;
-}
-function canSee(array $c): bool
-{
-    return $c["status"] !== "取消";
-}
-function loadCase(int $id, ?int $version = null): array
-{
-    $body = val("SELECT body FROM cases WHERE id=?", [$id]);
-    $c = $body ? dec($body) : null;
-    must($c && canSee($c), "この案件は表示できません。", 404);
-    if ($version !== null && $version !== $c["version"]) {
-        $fields = [];
-        foreach (rows("SELECT changed FROM history WHERE cid=? AND version>?", [$id, $version]) as $r) {
-            $fields = array_merge($fields, dec($r["changed"]));
-        }
-        $diff = "変更項目　" . implode("、", array_unique($fields));
-        fail(
-            "別の更新がありました（第{$version}版 → 第{$c["version"]}版）。" .
-                $diff .
-                "。入力を控え、最新の記録を確認してください。",
-            409,
-        );
-    }
-    return $c;
-}
-function dictionary(): array
-{
-    return [
-        "title" => "件名",
-        "did" => "主担当課",
-        "owner" => "担当者",
-        "status" => "状態",
-        "events" => "発言・答弁",
-        "tasks" => "依頼・回答",
-        "next" => "次の対応",
-        "nd" => "確認日",
-        "limit" => "最終期限",
-        "decision" => "決定",
-        "problem" => "残課題",
-        "reason" => "判断理由",
-        "summary" => "現状",
-        "memo" => "共有メモ",
-        "checked" => "点検",
-        "dest" => "所管替え",
-        "result" => "結果",
-        "closed" => "終結日",
-        "hold" => "保留理由",
-        "resume" => "再開条件",
-        "merge" => "統合先",
-    ];
-}
-function resetChecks(array $c): void
-{
-    if (!$c["did"]) return;
-    foreach (array_unique(array_column($c["events"], "meet")) as $m) {
-        $term = val("SELECT term FROM meetings WHERE id=?", [$m]);
-        sql(
-            "INSERT INTO checks(term,dept) VALUES(?,?)
-             ON CONFLICT(term,dept) DO UPDATE SET value='未確認',at=NULL,by=NULL,version=version+1",
-            [$term, $c["did"]],
-        );
-    }
-}
-function saveCase(
-    array &$c,
-    string $title,
-    string $text,
-    bool $progress = true,
-    bool $review = false,
-    string $performed = "",
-): array {
-    $id = $c["id"];
-    $old = dec(val("SELECT body FROM cases WHERE id=?", [$id]) ?: "{}");
-    $c["version"]++;
-    $c["stamp"] = stamp();
-    if (!$review) {
-        $c["checked"] = "";
-    }
-    if ($progress) {
-        $c["last"] = max($c["last"], $performed ?: today());
-    }
-    $changes = [];
-    foreach (dictionary() as $key => $name) {
-        if (($old[$key] ?? null) !== ($c[$key] ?? null)) {
-            $changes[] = $name;
-        }
-    }
-    foreach (["requests", "deadlines", "links"] as $table) {
-        sql("DELETE FROM $table WHERE cid=?", [$id]);
-    }
-    $public = normal(
-        sprintf("G-%03d", $id) .
-            $c["title"] .
-            " " .
-            $c["dept"] .
-            $c["summary"] .
-            $c["decision"] .
-            $c["problem"] .
-            $c["next"] .
-            $c["result"],
-    );
-    $private = $c["memo"] . $c["reason"] . $c["owner"] . $c["hold"] . $c["resume"];
-    $dues = array_filter([$c["limit"]]);
-    $waiting = $arrived = false;
-    $draft = $c["status"] === "仮登録";
-    foreach ($c["events"] as $i => $e) {
-        if (!$e["m"]) {
-            $draft = true;
-        }
-        if ($e["explain"] === "要説明") {
-            $dues[] = $e["exDate"];
-        }
-        foreach ($e["promises"] as $pr) {
-            if (!$pr["fulfilled"] && $pr["due"]) {
-                $dues[] = $pr["due"];
-            }
-        }
-        $words = normal($e["member"] . $e["partyName"] . $e["q"] . $e["a"] . $e["speaker"]);
-        sql("INSERT INTO links VALUES(?,?,?,?,?,?,?,?)", [
-            $id,
-            $e["sid"],
-            $i,
-            $e["meet"],
-            $e["m"],
-            $e["party"],
-            (int) $e["verified"],
-            $words,
-        ]);
-        $private .=
-            $e["source"] .
-            $e["draftText"] .
-            $e["minutes"] .
-            $e["exNote"] .
-            $e["why"] .
-            implode("", array_column($e["promises"], "proof"));
-    }
-    foreach ($c["tasks"] as $i => $t) {
-        if (pending($t)) {
-            $waiting = true;
-            $dues[] = $t["due"];
-        }
-        if (in_array($t["state"], ["回答済", "差戻し"], true)) {
-            $arrived = true;
-        }
-        sql("INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)", [
-            $id,
-            $i,
-            $t["did"],
-            $t["sender"] ?? $c["did"],
-            $t["person"] ?: null,
-            $t["state"],
-            $t["due"],
-            normal($t["dept"] . $t["job"] . $t["reply"]),
-        ]);
-    }
-    foreach (array_unique($dues) as $due) {
-        sql("INSERT INTO deadlines VALUES(?,?)", [$id, $due]);
-    }
-    $near = openCase($c) ? min([...$dues, $c["nd"]]) : $c["closed"];
-    $snapshot = enc($c);
-    sql(
-        "UPDATE cases SET version=?,dept=?,owner=?,dest=?,status=?,nd=?,last=?,checked=?,stamp=?,near=?,late_at=?,waiting=?,arrived=?,draft=?,public_text=?,private_text=?,body=? WHERE id=?",
-        [
-            $c["version"],
-            $c["did"],
-            $c["owner"] === "" ? null : $c["owner"],
-            $c["dest"] ?: null,
-            $c["status"],
-            $c["nd"],
-            $c["last"],
-            $c["checked"],
-            $c["stamp"],
-            $near,
-            $dues ? min($dues) : null,
-            (int) $waiting,
-            (int) $arrived,
-            (int) $draft,
-            $public,
-            normal($private),
-            $snapshot,
-            $id,
-        ],
-    );
-    sql(
-        "INSERT INTO history(cid,version,at,performed,department,author,title,description,changed,snapshot) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        [
-            $id,
-            $c["version"],
-            $c["stamp"],
-            $performed ?: today(),
-            $c["dept"], "",
-            $title,
-            $text,
-            enc($changes),
-            $snapshot,
-        ],
-    );
-    return ["id" => $id, "version" => $c["version"]];
-}
-function statement(array $p, ?array $old = null, bool $draft = false): array
-{
-    $meet = idOf($p, "meet");
-    $m = idOf($p, "m");
-    $member = one("SELECT name,party FROM members WHERE id=?", [$m]);
-    valid(
-        $member !== null && (bool) one("SELECT id FROM meetings WHERE id=?", [$meet]),
-        "会議と議員を選んでください。",
-    );
-    $party = $m ? num($p["party"] ?? $member["party"]) : 0;
-    $partyName = val("SELECT name FROM parties WHERE id=?", [$party]);
-    valid(is_string($partyName));
-    $base = [
-        "meet" => $meet,
-        "m" => $m,
-        "member" => ($old["m"] ?? null) === $m ? $old["member"] : $member["name"],
-        "party" => $party,
-        "partyName" => $partyName,
-        "kind" => $draft ? "質問" : pick($p, "kind", ["質問", "要望", "指摘"]),
-        "q" => $draft ? "" : note($p, "q"),
-        "a" => $draft ? "" : note($p, "a", false),
-        "speaker" => $draft ? "" : txt($p, "speaker", false),
-    ];
-    $changed = $old && array_intersect_key($old, $base) != $base;
-    if ($changed && $old["q"]) {
-        valid(txt($p, "whyEdit", false) !== "", "発言・答弁の訂正理由を入力してください。");
-    }
-    if (!$old || $changed) {
-        sql("INSERT INTO statements(original) VALUES(?)", [enc($base)]);
-        $base["sid"] = lastId();
+    if ($op === "remove") {
+        valid($id > 0);
+        $used = val("SELECT 1 FROM cases WHERE json_extract(body,?)=?
+            OR (?='dept' AND EXISTS(SELECT 1 FROM json_each(body,'$.subs') WHERE value=?)) LIMIT 1",
+            ["$.".$kind,$id,$kind,$id]);
+        valid(!$used, "使用中の項目は削除できません。");
+        sql("DELETE FROM items WHERE id=?", [$id]);
     } else {
-        $base["sid"] = $old["sid"];
-    }
-    return $base;
-}
-function emptyFollowup(): array
-{
-    return [
-        "explain" => "未確認",
-        "exDate" => "",
-        "exNote" => "",
-        "recipient" => "",
-        "why" => "",
-        "verified" => false,
-        "source" => "",
-        "draftText" => "",
-        "minutes" => "",
-        "promises" => [],
-    ];
-}
-// 約束の表記・根拠の訂正は履歴に残し、停滞判定には使わない。
-function promiseProgress(array $promises): array
-{
-    return array_map(
-        static fn(array $p) => [$p["type"], $p["due"], $p["fulfilled"], $p["doneOn"]],
-        $promises,
-    );
-}
-function recordSpeech(array $p, array &$c): array
-{
-    $i = num($p["index"] ?? count($c["events"]));
-    valid($i <= count($c["events"]));
-    $old = $c["events"][$i] ?? null;
-    $e = statement($p, $old) + emptyFollowup();
-    $e["explain"] = pick($p, "explain", ["未確認", "要説明", "説明済", "不要"]);
-    if ($e["explain"] === "不要") {
-        $e["why"] = txt($p, "why");
-    }
-    if ($e["explain"] === "要説明") {
-        $e["exDate"] = dt($p, "exDate");
-    }
-    if ($e["explain"] === "説明済") {
-        $e["exDate"] = dt($p, "exDate", true, -1);
-        $e["exNote"] = note($p, "exNote");
-        $e["recipient"] = txt($p, "recipient");
-    }
-    $e["verified"] = !empty($p["verified"]);
-    $e["source"] = txt($p, "source", false);
-    $e["minutes"] = note($p, "minutes", false);
-    $e["draftText"] = note($p, "draftText", false);
-    $promises = $p["promises"] ?? [];
-    valid(
-        is_array($promises) && count($promises) <= 30 && (!$promises || $e["a"] !== ""),
-        "約束を記録する場合は、実際の答弁も入力してください。",
-    );
-    foreach ($promises as $pr) {
-        valid(is_array($pr));
-        $done = !empty($pr["fulfilled"]);
-        $e["promises"][] = [
-            "type" => pick($pr, "type", ["検討", "調査", "実施", "報告", "その他"]),
-            "due" => dt($pr, "due", false),
-            "detail" => txt($pr, "detail", false),
-            "fulfilled" => $done,
-            "proof" => $done ? note($pr, "proof") : "",
-            "doneOn" => $done ? dt($pr, "doneOn", true, -1) : "",
-        ];
-    }
-    foreach ($old["promises"] ?? [] as $j => $prior) {
-        $new = $e["promises"][$j] ?? null;
-        if (
-            !$new ||
-            $prior["type"] !== $new["type"] ||
-            $prior["due"] !== $new["due"] ||
-            ($prior["fulfilled"] && !$new["fulfilled"])
-        ) {
-            valid(txt($p, "whyEdit", false) !== "", "約束の削除・変更理由を入力してください。");
+        $name = txt($p, "name", true, 48);
+        $abbr = $kind === "who" ? txt($p, "abbr", true, 2) : "";
+        valid(!preg_match('/\s/u', $abbr));
+        if ($id) {
+            sql("UPDATE items SET name=?,abbr=? WHERE id=?", [$name,$abbr,$id]);
+        } else {
+            sql("INSERT INTO items(kind,name,abbr) VALUES(?,?,?)", [$kind,$name,$abbr]);
+            $id = lastId();
         }
     }
-    if (!$old || $old["meet"] !== $e["meet"]) {
-        resetChecks($c);
-    }
-    $c["events"][$i] = $e;
-    if (!$old || $old["meet"] !== $e["meet"]) {
-        resetChecks($c);
-    }
-    $real = !$old || !$old["q"] || $old["explain"] !== $e["explain"]
-        || promiseProgress($old["promises"]) !== promiseProgress($e["promises"]);
-    return saveCase(
-        $c,
-        $old ? "発言・説明を更新" : "発言を追加",
-        $e["member"] .
-            "　" .
-            $e["kind"] .
-            " ／ " .
-            $e["explain"] .
-            "　" .
-            $e["exNote"] .
-            "　" .
-            txt($p, "whyEdit", false),
-        $real,
-    );
+    sql("UPDATE catalog SET version=version+1");
+    return ["id"=>$id] + catalog();
 }
-function createCase(array $p): array
+
+function readCases(?int $id = null): array
 {
-    $did = num($p["dept"] ?? 0);
-    $p += ["m" => 0];
-    if (isset($p["sourceId"])) {
-        $source = loadCase(idOf($p, "sourceId"), idOf($p, "sourceVersion"));
-        $e = $source["events"][idOf($p, "index")] ?? null;
-        valid($e !== null && $e["q"] !== "");
-        $event =
-            dec(val("SELECT original FROM statements WHERE id=?", [$e["sid"]])) + ["sid" => $e["sid"]] +
-            emptyFollowup();
-    } else {
-        $event = statement($p, null, true) + emptyFollowup();
+    $result = [];
+    foreach (rows("SELECT * FROM cases".($id ? " WHERE id=?" : ""), $id ? [$id] : []) as $r) {
+        $result[$r["id"]] = ["id"=>$r["id"],"version"=>$r["version"],"created"=>$r["created"],"logs"=>[]] + dec($r["body"]);
     }
-    $title = txt($p, "title");
-    $icon = match (true) {
-        (bool) preg_match("/図書|読書|本棚/u", $title) => "book",
-        (bool) preg_match("/学校|教育|児童/u", $title) => "school",
-        (bool) preg_match("/公園|緑地|森林/u", $title) => "tree",
-        (bool) preg_match("/バス|交通/u", $title) => "bus",
-        (bool) preg_match("/道路|歩道|通学路/u", $title) => "road",
-        (bool) preg_match("/福祉|介護|医療/u", $title) => "heart",
-        default => "file",
-    };
-    sql("INSERT INTO cases DEFAULT VALUES");
-    $c = [
-        "id" => lastId(),
-        "version" => 0,
-        "title" => $title,
-        "icon" => $icon,
-        "did" => $did,
-        "dept" => dept($did),
-        "owner" => txt($p, "owner", false, 70),
-        "status" => "仮登録",
-        "created" => today(),
-        "last" => today(),
-        "dest" => 0,
-        "transferReason" => "",
-        "events" => [$event],
-        "tasks" => [],
-        "nd" => dt($p + ["nd" => plus(3)], "nd", true, 1),
-        "next" => txt($p + ["next" => "答弁と担当を確認"], "next"),
+    $events = rows("SELECT cid,at,message,action FROM events".($id ? " WHERE cid=?" : "")." ORDER BY cid,version", $id ? [$id] : []);
+    foreach ($events as $e) {
+        $result[$e["cid"]]["logs"][] = [substr($e["at"],0,10),$e["message"],$e["action"],$e["at"]];
+    }
+    return array_values($result);
+}
+
+function checkedFields(array $p): array
+{
+    $main = idOf($p,"dept");
+    $who = idOf($p,"who");
+    $meet = idOf($p,"meet");
+    item("meet",$meet);
+    if ($main) item("dept",$main);
+    if ($who) item("who",$who);
+    $subs = $p["subs"] ?? null;
+    valid(is_array($subs) && array_is_list($subs) && count($subs)<=10, "サブ担当課は10課までです。");
+    valid(!$subs || $main, "メイン担当課を選択してください。");
+    $seen = [$main];
+    foreach ($subs as $sub) {
+        valid(is_int($sub) && !in_array($sub,$seen,true), "担当課が重複しています。");
+        item("dept",$sub);
+        $seen[] = $sub;
+    }
+    valid(is_bool($p["needed"] ?? null));
+    return [
+        "title"=>txt($p,"title",true,120), "ask"=>note($p,"ask",false), "reply"=>note($p,"reply",false),
+        "meet"=>$meet, "dept"=>$main, "who"=>$who, "subs"=>$subs, "needed"=>$p["needed"],
+        "due"=>dt($p,"due",false),
     ];
-    foreach (
-        ["summary", "memo", "reason", "decision", "problem", "hold", "resume", "limit", "closed", "result"]
-        as $k
-    ) {
-        $c[$k] = "";
+}
+
+// BEGIN IMMEDIATE covers the revision check, the new state and its history entry.
+function mutate(string $op, array $p): array
+{
+    $id = idOf($p);
+    $old = [];
+    $at = stamp();
+    if (!$id) {
+        valid($op === "save");
+        $v = 1;
+        $c = checkedFields($p) + ["done"=>"","del"=>"","progress"=>today()];
+        sql("INSERT INTO cases(version,created,body) VALUES(1,?,?)",[$at,enc($c)]);
+        $id = lastId();
+        $message = "案件を登録";
+        $op = "create";
+    } else {
+        $r = one("SELECT * FROM cases WHERE id=?",[$id]);
+        valid((bool)$r);
+        ver($p,$r["version"]);
+        $v = $r["version"]+1;
+        $old = $c = dec($r["body"]);
+        valid(!$c["del"] || in_array($op,["restore","undo"],true));
+        switch ($op) {
+            case "save":
+                $c = checkedFields($p) + $old;
+                $names = ["title"=>"件名","ask"=>"質問","reply"=>"答弁","who"=>"議員","meet"=>"議会",
+                    "dept"=>"メイン担当課","subs"=>"サブ担当課","due"=>"次回確認日","needed"=>"進捗要記入"];
+                $changed = [];
+                foreach ($names as $key=>$label) {
+                    if ($old[$key] !== $c[$key]) $changed[] = $label;
+                }
+                valid((bool)$changed,"変更はありません。");
+                $message = implode("・",$changed)."を変更";
+                break;
+            case "flag":
+                valid(!$c["done"]);
+                $c["needed"] = !$c["needed"];
+                $message = $c["needed"] ? "進捗要記入に追加" : "進捗要記入を解除";
+                break;
+            case "log":
+                valid(!$c["done"]);
+                $message = note($p,"note",false);
+                $due = dt($p,"due",false);
+                valid($message !== "" || $due !== $old["due"],"進捗を記入するか、次回確認日を変更してください。");
+                if ($message !== "") {
+                    $c["progress"] = today();
+                    $c["needed"] = false;
+                } else {
+                    $op = "date";
+                }
+                if ($due !== $old["due"]) {
+                    $message = trim($message." ".($due ? "次回確認日を".$due."に変更" : "次回確認日を解除"));
+                }
+                $c["due"] = $due;
+                break;
+            case "finish":
+                valid(!$c["done"]);
+                $c["done"] = today();
+                $message = "対応を完了";
+                break;
+            case "reopen":
+                valid((bool)$c["done"]);
+                $c["done"] = "";
+                $message = "対応を再開";
+                break;
+            case "deleteYes":
+                $c["del"] = today();
+                $message = "案件を削除";
+                break;
+            case "restore":
+                valid((bool)$c["del"]);
+                $c["del"] = "";
+                $message = "案件を復元";
+                break;
+            case "undo":
+                $last = one("SELECT action,previous FROM events WHERE cid=? AND version=?",[$id,$v-1]);
+                valid(in_array($last["action"],["finish","reopen","deleteYes","restore","flag"],true));
+                $c = dec($last["previous"]);
+                $message = "直前の状態変更を取り消し";
+                break;
+            default:
+                fail("操作を確認してください。");
+        }
+        sql("UPDATE cases SET body=?, version=? WHERE id=?",[enc($c),$v,$id]);
     }
-    resetChecks($c);
-    return saveCase(
-        $c,
-        "仮登録",
-        $title . "　" . $event["member"] . (isset($source) ? " ／ 発言元 G-" . $source["id"] : ""),
-    );
+    sql("INSERT INTO events VALUES(?,?,?,?,?,?)",[$id,$v,$at,$op,$message,enc($old)]);
+    return ["id"=>$id,"record"=>readCases($id)[0]];
 }
