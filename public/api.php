@@ -38,7 +38,7 @@ try {
     $op = pick($p, "op", [
         "session",
         "boot",
-        "master","remove","save","log","finish","reopen","deleteYes","restore","flag","undo",
+        "master","remove","save","memo","log","finish","reopen","deleteYes","restore","flag","undo",
     ]);
     $target = isset($p["id"]) ? idOf($p) : "";
     $db = dbOpen();

@@ -48,7 +48,7 @@ function readCases(?int $id = null): array
 {
     $result = [];
     foreach (rows("SELECT * FROM cases".($id ? " WHERE id=?" : ""), $id ? [$id] : []) as $r) {
-        $result[$r["id"]] = ["id"=>$r["id"],"version"=>$r["version"],"created"=>$r["created"],"logs"=>[]] + dec($r["body"]);
+        $result[$r["id"]] = ["id"=>$r["id"],"version"=>$r["version"],"created"=>$r["created"],"logs"=>[]] + dec($r["body"]) + ["memo"=>""];
     }
     $events = rows("SELECT cid,at,message,action FROM events".($id ? " WHERE cid=?" : "")." ORDER BY cid,version", $id ? [$id] : []);
     foreach ($events as $e) {
@@ -76,7 +76,7 @@ function checkedFields(array $p): array
     }
     valid(is_bool($p["needed"] ?? null));
     return [
-        "title"=>txt($p,"title",true,120), "ask"=>note($p,"ask",false), "reply"=>note($p,"reply",false),
+        "title"=>txt($p,"title",true,120), "ask"=>note($p,"ask",false), "reply"=>note($p,"reply",false), "memo"=>note($p,"memo",false),
         "meet"=>$meet, "dept"=>$main, "who"=>$who, "subs"=>$subs, "needed"=>$p["needed"],
         "due"=>dt($p,"due",false),
     ];
@@ -106,11 +106,11 @@ function mutate(string $op, array $p): array
         switch ($op) {
             case "save":
                 $c = checkedFields($p) + $old;
-                $names = ["title"=>"件名","ask"=>"質問","reply"=>"答弁","who"=>"議員","meet"=>"議会",
+                $names = ["title"=>"件名","ask"=>"質問","reply"=>"答弁","memo"=>"メモ","who"=>"議員","meet"=>"議会",
                     "dept"=>"メイン担当課","subs"=>"サブ担当課","due"=>"次回確認日","needed"=>"進捗要記入"];
                 $changed = [];
                 foreach ($names as $key=>$label) {
-                    if ($old[$key] !== $c[$key]) $changed[] = $label;
+                    if (($old[$key] ?? "") !== $c[$key]) $changed[] = $label;
                 }
                 valid((bool)$changed,"変更はありません。");
                 $message = implode("・",$changed)."を変更";
@@ -120,11 +120,17 @@ function mutate(string $op, array $p): array
                 $c["needed"] = !$c["needed"];
                 $message = $c["needed"] ? "進捗要記入に追加" : "進捗要記入を解除";
                 break;
+            case "memo":
+                $memo = note($p,"memo",false);
+                valid($memo !== ($old["memo"] ?? ""),"メモに変更はありません。");
+                $c["memo"] = $memo;
+                $message = "メモを更新";
+                break;
             case "log":
                 valid(!$c["done"]);
                 $message = note($p,"note",false);
                 $due = dt($p,"due",false);
-                valid($message !== "" || $due !== $old["due"],"進捗を記入するか、次回確認日を変更してください。");
+                valid($message !== "" || $due !== $old["due"],"進捗・対応を記入するか、次回確認日を変更してください。");
                 if ($message !== "") {
                     $c["progress"] = today();
                     $c["needed"] = false;

@@ -92,7 +92,8 @@ let data = [],
   setting = 0,
   changing = 0,
   quickDraft = {},
-  drafts = {};
+  drafts = {},
+  memoDrafts = {};
 const choices = () => ({
   dept: 0,
   who: 0,
@@ -246,6 +247,7 @@ function groups() {
         x.title,
         x.ask,
         x.reply,
+        x.memo,
         ...x.subs.map((i) => nameOf('dept', i)),
         ...fields.map((f) => nameOf(f, x[f])),
         ...x.logs.map((l) => l[1]),
@@ -268,7 +270,7 @@ const doneBtn = (x) =>
       ? btn('reopen', '再開', 'reset', 'sm', x.id)
       : btn('finish', '完了', 'check', 'sm', x.id);
 const actionRow = (x, list = false) =>
-  `<div class="row">${doneBtn(x)}${!status(x) ? btn(list ? 'line' : 'progress', list ? '追記' : '進捗を記録', 'edit', 'soft sm', x.id) : btn('detail', '詳細', 'right', 'sm', x.id)}</div>`;
+  `<div class="row">${doneBtn(x)}${!status(x) ? btn(list ? 'line' : 'progress', list ? '追記' : '記録を追記', 'edit', 'soft sm', x.id) : btn('detail', '詳細', 'right', 'sm', x.id)}</div>`;
 const when = (x) => (x.del ? '削除日' : x.done ? '完了日' : '次回確認');
 const last = (x) => [...x.logs].reverse().find((l) => l[2] === 'log') || x.logs[0];
 function card(x) {
@@ -291,7 +293,7 @@ function recent(a) {
 function compose(x, line = false) {
   const draft = drafts[x.id] || {},
     v = esc(draft.note || '');
-  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<textarea name="note" rows="1" class="grow" aria-label="進捗" placeholder="進捗を入力">${v}</textarea>` : `<label>進捗を記録<textarea name="note" rows="2" placeholder="対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
+  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<textarea name="note" rows="1" class="grow" aria-label="進捗・対応" placeholder="進捗・対応を入力">${v}</textarea>` : `<label>進捗・対応を記録<textarea name="note" rows="2" placeholder="折衝・電話・進捗など、対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
 }
 
 function col(k, t, width) {
@@ -364,9 +366,9 @@ function render() {
     d = new Date(japanDate.format(new Date()) + 'T00:00:00'),
     date = d.getMonth() + 1 + '月' + d.getDate() + '日（' + '日月火水木金土'[d.getDay()] + '）';
   main.innerHTML = `<div class="heading row apart"><div class="row"><h1>案件一覧</h1><span class="date">${date}</span></div><div class="row"><div class="dept">${icon('dept')}${select('dept', filters.dept, '全庁', 'data-filter="dept"')}</div>${btn('add', '案件を登録', 'plus', 'primary')}</div></div>
- <div class="${isCard ? 'layout' : ''}"><section style="min-width:0"><div class="row apart filters"><div class="tabs"></div><div class="modes">${btn('cards', 'カード', 'grid', isCard ? 'active' : '')}${btn('list', '一覧表', 'list', isCard ? '' : 'active')}</div></div>
- <div class="controls"><div class="find">${icon('search', 17)}<input type="search" value="${esc(filters.query)}" placeholder="件名・議員・進捗で検索" aria-label="案件を検索"></div>${select('meet', filters.meet, 'すべての議会', 'data-filter="meet"')}${select('who', filters.who, 'すべての議員', 'data-filter="who"')}${period()}${sortControl()}</div>
- <div class="row wrap conditions">${tab ? '' : '<span id="needed"></span>'}${activeDates()}<span id="clear"></span></div>
+ <div class="${isCard ? 'layout' : ''}"><section style="min-width:0"><div class="row apart wrap filters"><div class="row wrap tabgroup"><div class="tabs"></div>${tab ? '' : '<span id="needed"></span>'}</div><div class="modes">${btn('cards', 'カード', 'grid', isCard ? 'active' : '')}${btn('list', '一覧表', 'list', isCard ? '' : 'active')}</div></div>
+ <div class="controls"><div class="find">${icon('search', 17)}<input type="search" value="${esc(filters.query)}" placeholder="件名・議員・メモ・進捗で検索" aria-label="案件を検索"></div>${select('meet', filters.meet, 'すべての議会', 'data-filter="meet"')}${select('who', filters.who, 'すべての議員', 'data-filter="who"')}${period()}${sortControl()}</div>
+ <div class="row wrap conditions">${activeDates()}<span id="clear"></span></div>
  <div id="result"></div></section>${isCard ? '<aside class="side">' + quick() + '<div id="recent"></div></aside>' : ''}</div>
  <footer>議会ノート 0.3.0　·　全庁共有できる情報のみ入力してください。</footer>`;
   if ($('.order')) $('.order').value = filters.sort;
@@ -456,7 +458,9 @@ function showDetail(id, fresh = false) {
  <div class="row wrap" style="margin-top:15px">${tag(x)}<span class="sub">${when(x)}　${x.done || x.due || x.del ? stamp(x.del || x.done || x.due) : '未設定'}</span><span class="sub">登録日時　${registered(x)}</span></div>
  <div class="subnames">メイン担当課　${esc(nameOf('dept', x.dept))}${x.subs.length ? '<br>サブ担当課　' + x.subs.map((i) => esc(nameOf('dept', i))).join('、') : ''}</div>
  ${status(x) ? '' : btn('flag', x.needed ? '進捗要記入を解除' : '進捗要記入に追加', x.needed ? 'check' : 'plus', 'sm ' + (x.needed ? 'need' : 'soft'), id)}
- <details open><summary>質問・答弁</summary><p><b class="green">質問　</b>${esc(x.ask || '未記入')}</p><p><b class="green">答弁　</b>${esc(x.reply || '未記入')}</p></details>${!status(x) ? compose(x) : ''}
+ <details open><summary>質問・答弁</summary><p><b class="green">質問　</b>${esc(x.ask || '未記入')}</p><p><b class="green">答弁　</b>${esc(x.reply || '未記入')}</p></details>
+ ${x.del ? `<section class="memoBox"><h3>メモ</h3><p class="memoRead">${esc(x.memo || '未記入')}</p></section>` : `<form class="stack memoBox" data-f="memo" data-id="${x.id}"><label>メモ<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc(memoDrafts[x.id] ?? x.memo ?? '')}</textarea></label><div class="row apart wrap"><small class="sub">進捗・対応の経過とは別に常時表示されます。</small><button class="sm soft">メモを保存</button></div><div role="alert" class="hint"></div></form>`}
+ ${!status(x) ? compose(x) : ''}
  <h3>これまでの経過</h3><div class="timeline">${[...x.logs]
    .reverse()
    .map(([d, v, action, at]) => `<div class="event"><small>${stamp(at)}</small><p>${esc(v)}</p></div>`)
@@ -498,7 +502,8 @@ function edit(x) {
  <div class="pair"><label>議員名${select('who', v.who, '未設定')}</label><label>メイン担当課${select('dept', v.dept, '未設定')}</label></div>
  ${subPicker(v)}
  <label class="requirement"><input type="checkbox" name="needed" ${v.needed ? 'checked' : ''}>進捗要記入</label><label>次回確認日<input type="date" name="due" value="${v.due || ''}"></label>
- <details ${x ? 'open' : ''}><summary>質問・答弁（任意）</summary><label>質問<textarea name="ask" rows="2">${esc(v.ask)}</textarea></label><label>答弁<textarea name="reply" rows="2">${esc(v.reply)}</textarea></label></details><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
+ <details ${x ? 'open' : ''}><summary>質問・答弁（任意）</summary><label>質問<textarea name="ask" rows="2">${esc(v.ask)}</textarea></label><label>答弁<textarea name="reply" rows="2">${esc(v.reply)}</textarea></label></details>
+ <label>メモ（任意）<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc(v.memo || '')}</textarea></label><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
   bindSubs();
   dlg.querySelector('input').focus();
 }
@@ -676,7 +681,7 @@ async function change(x, a) {
 }
 function help() {
   modal(
-    `<div class="stack pad">${head('議会ノートの使い方')}<p><b>まずは案件を登録</b><br>件名だけでも登録できます。議会名は設定や登録画面から追加できます。</p><p><b>一覧表で並べ替える</b><br>列見出しを押すと昇順、もう一度押すと降順になります。担当課や議員が同じときは登録日時が古い順に並びます。未設定は最後に表示します。</p><p><b>議員や議会で絞り込む</b><br>日付や議員を絞り込んだままカードに切り替えられます。件名を開くと、質問・答弁と経過を確認できます。</p><p><b>次に確認する案件を探す</b><br>優先順では、確認日超過、本日、3日以内、30日以上更新なし、確認日未設定の順に上に表示します。</p><p><b>誤って削除したとき</b><br>「削除済み案件」から、削除前の未完了または完了に復元できます。</p><div class="notice">「進捗要記入」はメイン・サブ担当課と政策管理系部署で共有します。進捗本文を記録すると自動で解除されます。日付だけの変更では解除されません。右上の更新でほかの職員の変更を読み込めます。</div>`,
+    `<div class="stack pad">${head('議会ノートの使い方')}<p><b>まずは案件を登録</b><br>件名だけでも登録できます。議会名は設定や登録画面から追加できます。</p><p><b>一覧表で並べ替える</b><br>列見出しを押すと昇順、もう一度押すと降順になります。担当課や議員が同じときは登録日時が古い順に並びます。未設定は最後に表示します。</p><p><b>議員や議会で絞り込む</b><br>日付や議員を絞り込んだままカードに切り替えられます。件名を開くと、質問・答弁と経過を確認できます。</p><p><b>次に確認する案件を探す</b><br>優先順では、確認日超過、本日、3日以内、30日以上更新なし、確認日未設定の順に上に表示します。</p><p><b>誤って削除したとき</b><br>「削除済み案件」から、削除前の未完了または完了に復元できます。</p><div class="notice">「メモ」は資料の場所や補足などの常時表示用です。「進捗・対応を記録」に折衝・電話・進捗を記録すると「進捗要記入」が自動で解除されます（日付やメモだけの更新では解除されません）。右上の更新でほかの職員の変更を読み込めます。</div>`,
   );
 }
 
@@ -723,7 +728,7 @@ document.addEventListener('click', (e) => {
         break;
       case 'refresh':
         if (
-          (quickDraft.title || Object.keys(drafts).length) &&
+          (quickDraft.title || Object.keys(drafts).length || Object.keys(memoDrafts).length) &&
           !confirm('更新すると入力途中の内容は失われます。更新しますか？')
         )
           break;
@@ -795,7 +800,7 @@ document.addEventListener('click', (e) => {
       case 'progress':
         opened = null;
         modal(
-          `<div class="pad">${head('進捗の追記')}<div class="row" style="margin:17px 0">${av(x.who)}<div class="grow" style="overflow-wrap:anywhere"><h3>${esc(x.title)}</h3>${meta(x)}</div></div><div class="notice">前回　${esc(last(x)[1])}</div>${compose(x)}</div>`,
+          `<div class="pad">${head('進捗・対応の追記')}<div class="row" style="margin:17px 0">${av(x.who)}<div class="grow" style="overflow-wrap:anywhere"><h3>${esc(x.title)}</h3>${meta(x)}</div></div><div class="notice">前回　${esc(last(x)[1])}</div>${compose(x)}</div>`,
         );
         dlg.querySelector('textarea').focus();
         break;
@@ -853,6 +858,13 @@ function saveDraft(e) {
   const f = e.target.form;
   if (!f) return;
   if (f.dataset.f === 'quick') quickDraft = Object.fromEntries(new FormData(f));
+  if (f.dataset.f === 'memo') {
+    const id = f.dataset.id,
+      x = get(id),
+      v = e.target.value;
+    if (x && val(v) === (x.memo || '')) delete memoDrafts[id];
+    else memoDrafts[id] = v;
+  }
   if (f.dataset.f === 'log') {
     const id = f.dataset.id,
       d = Object.fromEntries(new FormData(f)),
@@ -915,9 +927,19 @@ document.addEventListener('submit', (e) => {
       } else settings(setting);
       return;
     }
+    if (type === 'memo') {
+      if (values.memo === (x.memo || '')) return err('メモに変更はありません。');
+      await saveCase('memo', x, { memo: values.memo });
+      delete memoDrafts[x.id];
+      keepTablePosition(render);
+      showDetail(x.id);
+      const box = dlg.querySelector('.memoBox');
+      box?.insertAdjacentHTML('afterend', '<p role="status" class="green">メモを保存しました</p>');
+      return;
+    }
     if (type === 'log') {
       if (!values.note && values.due === x.due)
-        return err('進捗を入力するか、次回確認日を変更してください。');
+        return err('進捗・対応を入力するか、次回確認日を変更してください。');
       await saveCase('log', x, values);
       delete drafts[x.id];
       inline = 0;
@@ -926,7 +948,7 @@ document.addEventListener('submit', (e) => {
         showDetail(x.id);
         const node = dlg.querySelector('.timeline');
         node.insertAdjacentHTML('beforebegin', '<p role="status" class="green">記録しました</p>');
-      } else commit(values.note ? '進捗を記録しました' : '次回確認日を変更しました');
+      } else commit(values.note ? '進捗・対応を記録しました' : '次回確認日を変更しました');
       return;
     }
     if (!values.title) return err('件名を入力してください。');
@@ -938,6 +960,7 @@ document.addEventListener('submit', (e) => {
     if (values.subs.includes(values.dept)) return err('メイン担当課をサブ担当課から外してください。');
     const obj = await saveCase('save', x, values);
     if (x && drafts[x.id] && drafts[x.id].due === x.due) drafts[x.id].due = obj.due;
+    if (x) delete memoDrafts[x.id];
     if (!x) quickDraft = {};
     if (!obj.needed) filters.needed = false;
     tab = status(obj);

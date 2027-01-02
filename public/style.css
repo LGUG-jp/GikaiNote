@@ -2086,3 +2086,32 @@ body.busy button {
     flex-wrap: wrap;
   }
 }
+
+.tabgroup {
+  gap: 14px;
+  align-items: center;
+}
+.filters #needed button {
+  margin: 4px 0;
+  white-space: nowrap;
+}
+.memoBox {
+  margin: 14px 0;
+  padding: 13px;
+  background: #fffdf5;
+  border: 1px solid #e6ddb8;
+  border-radius: 13px;
+}
+.memoBox h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.memoBox textarea {
+  min-height: 62px;
+  background: #fff;
+}
+.memoBox .memoRead {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

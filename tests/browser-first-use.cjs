@@ -90,8 +90,8 @@ module.exports = async (url) => {
     await submit('[data-f=save]');
     await count(1);
     await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
-    await p.fill('.detail textarea', '協議しました');
-    await submit('.detail form');
+    await p.fill('.detail form[data-f=log] textarea', '協議しました');
+    await submit('.detail form[data-f=log]');
     await count(0);
     await click('close');
     await p.setViewportSize({ width: 390, height: 844 });
@@ -130,27 +130,27 @@ module.exports = async (url) => {
     const orderedTitles = await p.locator('tbody .bare').allTextContents();
     await p.locator('tbody [data-a=detail]').first().click();
     assert.match(await p.innerText('.detail .top'), /1 \/ 2/);
-    await p.fill('.detail textarea', '1件目の進捗');
-    await submit('.detail form');
+    await p.fill('.detail form[data-f=log] textarea', '1件目の進捗');
+    await submit('.detail form[data-f=log]');
     await p.locator('.detail p[role=status]').filter({ hasText: '記録しました' }).waitFor();
     assert.match(await p.innerText('.detail .top'), /1 \/ 2/);
     await p.locator('.detail [aria-label="次の案件"]').click();
     assert.match(await p.innerText('.detail .top'), /2 \/ 2/);
     assert.equal(await p.innerText('.detail h2'), orderedTitles[1]);
-    await p.fill('.detail textarea', '2件目の進捗');
-    await submit('.detail form');
+    await p.fill('.detail form[data-f=log] textarea', '2件目の進捗');
+    await submit('.detail form[data-f=log]');
     await click('close');
     await count(0);
     await p.click('[data-a=clear]');
 
     // 回帰2: 未保存の進捗がある状態で完了を押すと確認が出て、元に戻すで下書きも復元される
     await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
-    await p.fill('.detail textarea', '未保存の進捗メモ');
+    await p.fill('.detail form[data-f=log] textarea', '未保存の進捗メモ');
     await p.fill('.detail [name=due]', '2031-05-01');
     await p.locator('.detail [data-a=finish]').click();
     await p.locator('#ask .confirm').filter({ hasText: '未保存の進捗があります' }).waitFor();
     await p.click('#ask [data-a=cancel]');
-    assert.equal(await p.inputValue('.detail textarea'), '未保存の進捗メモ');
+    assert.equal(await p.inputValue('.detail form[data-f=log] textarea'), '未保存の進捗メモ');
     assert.equal(await p.inputValue('.detail [name=due]'), '2031-05-01');
     await p.locator('.detail [data-a=finish]').click();
     await p.click('#ask [data-a=finishYes]');
@@ -158,9 +158,9 @@ module.exports = async (url) => {
     await p.locator('#toast [data-a=undo]').click();
     await p.waitForSelector('body:not(.busy)');
     await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
-    assert.equal(await p.inputValue('.detail textarea'), '未保存の進捗メモ');
+    assert.equal(await p.inputValue('.detail form[data-f=log] textarea'), '未保存の進捗メモ');
     assert.equal(await p.inputValue('.detail [name=due]'), '2031-05-01');
-    await p.fill('.detail textarea', '');
+    await p.fill('.detail form[data-f=log] textarea', '');
     await p.fill('.detail [name=due]', '');
     await click('close');
 
@@ -198,9 +198,9 @@ module.exports = async (url) => {
     await row.locator('[data-a=line]').click();
     await p.fill('.inline [name=note]', '調査中');
     await row.locator('[data-a=detail]').click();
-    assert.equal(await p.inputValue('.detail textarea'), '調査中');
+    assert.equal(await p.inputValue('.detail form[data-f=log] textarea'), '調査中');
     const multiline = '対象の管理番号（各行1件）\n104\n205';
-    await p.fill('.detail textarea', multiline);
+    await p.fill('.detail form[data-f=log] textarea', multiline);
     await p.fill('.detail [name=due]', '2031-06-15');
     await p.keyboard.press('Escape');
     assert.equal(await p.inputValue('.inline [name=note]'), multiline);
@@ -212,6 +212,30 @@ module.exports = async (url) => {
     assert.equal(await p.locator('.detail .timeline .event p').first().textContent(), multiline + ' 次回確認日を2031-06-15に変更');
     assert.match(await p.innerText('.detail'), /2031\/06\/15/);
     await click('close');
+
+    // 回帰5: Issue #25 自由メモの保存・保持・検索・「進捗要記入」非解除、「進捗・対応を記録」文言、タブ横配置
+    assert.equal(await p.locator('.filters #needed').count(), 1);
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路' }).click();
+    assert.match(await p.innerText('.detail form[data-f=log]'), /進捗・対応を記録/);
+    await click('flag');
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路' }).click();
+    await p.fill('.detail form[data-f=memo] [name=memo]', '共有フォルダ 2027/通学路');
+    await p.click('.detail form[data-f=memo] button');
+    await p.locator('.detail p[role=status]').filter({ hasText: 'メモを保存しました' }).waitFor();
+    await click('close');
+    await p.reload();
+    await p.waitForSelector('tbody [data-case]');
+    await count(1);
+    await p.fill('.find input', '共有フォルダ');
+    assert.equal(await p.locator('tbody [data-case]').count(), 1);
+    await p.locator('tbody [data-a=detail]').first().click();
+    assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '共有フォルダ 2027/通学路');
+    await click('flag');
+    await p.click('[data-a=clear]');
+    await p.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await p.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
     console.log('Chromium OK');
   } catch (e) {
