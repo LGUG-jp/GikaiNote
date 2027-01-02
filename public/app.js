@@ -852,13 +852,18 @@ document.addEventListener('click', (e) => {
 function saveDraft(e) {
   const f = e.target.form;
   if (!f) return;
-  pendingToken = null;
   if (f.dataset.f === 'quick') quickDraft = Object.fromEntries(new FormData(f));
   if (f.dataset.f === 'log') {
-    const d = Object.fromEntries(new FormData(f)),
-      x = get(f.dataset.id);
-    if (x && !val(d.note) && d.due === x.due) delete drafts[f.dataset.id];
-    else drafts[f.dataset.id] = d;
+    const id = f.dataset.id,
+      d = Object.fromEntries(new FormData(f)),
+      x = get(id);
+    if (x && !val(d.note) && d.due === x.due) delete drafts[id];
+    else drafts[id] = d;
+    for (const other of document.querySelectorAll('form[data-f="log"][data-id="' + id + '"]')) {
+      if (other === f) continue;
+      if (other.elements.note) other.elements.note.value = d.note;
+      if (other.elements.due) other.elements.due.value = d.due;
+    }
   }
   if (f.querySelector('.hint')) f.querySelector('.hint').textContent = '';
 }
@@ -950,4 +955,5 @@ document.addEventListener('submit', (e) => {
     }
   });
 });
+dlg.addEventListener('close', () => (opened = null));
 run(boot);

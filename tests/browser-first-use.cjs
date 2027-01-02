@@ -180,6 +180,8 @@ module.exports = async (url) => {
     await p.fill('dialog [name=title]', '再送テスト案件');
     await submit('[data-f=save]');
     await p.waitForSelector('dialog .error');
+    await p.click('dialog .subs summary');
+    await p.fill('dialog .subs [type=search]', '道路');
     await submit('[data-f=save]');
     await p.locator('dialog .error').filter({ hasText: '保存済み' }).waitFor();
     await p.fill('dialog [name=title]', '再送テスト案件・別件');
@@ -190,6 +192,25 @@ module.exports = async (url) => {
     assert.equal(await p.locator('tbody [data-case]').count(), beforeCount + 2);
     assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件$/ }).count(), 1);
     assert.equal(await p.locator('tbody .bare').filter({ hasText: /^再送テスト案件・別件$/ }).count(), 1);
+
+    // 回帰4: 一覧の追記と詳細を往復したとき最新下書きと次回確認日が一覧側にも同期される
+    const row = p.locator('tbody tr[data-case]').filter({ hasText: '公園' });
+    await row.locator('[data-a=line]').click();
+    await p.fill('.inline [name=note]', '調査中');
+    await row.locator('[data-a=detail]').click();
+    assert.equal(await p.inputValue('.detail textarea'), '調査中');
+    await p.fill('.detail textarea', '調査中・現地確認結果');
+    await p.fill('.detail [name=due]', '2031-06-15');
+    await click('close');
+    assert.equal(await p.inputValue('.inline [name=note]'), '調査中・現地確認結果');
+    assert.equal(await p.inputValue('.inline [name=due]'), '2031-06-15');
+    await submit('.inline');
+    await p.reload();
+    await p.waitForSelector('tbody [data-case]');
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
+    assert.match(await p.innerText('.detail .timeline .event >> nth=0'), /調査中・現地確認結果/);
+    assert.match(await p.innerText('.detail'), /2031\/06\/15/);
+    await click('close');
     assert.deepEqual(errors, []);
     console.log('Chromium OK');
   } catch (e) {
