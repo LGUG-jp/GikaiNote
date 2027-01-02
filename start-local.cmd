@@ -6,7 +6,7 @@ set "GIKAI_DATA=%~dp0local-data"
 set "PHP_BIN=php.exe"
 if exist "C:\PHP\php.exe" set "PHP_BIN=C:\PHP\php.exe"
 if exist "%~dp0php\php.exe" set "PHP_BIN=%~dp0php\php.exe"
-echo GikaiNote 0.2.0 - local trial
+echo GikaiNote 0.3.0 - local trial
 "%PHP_BIN%" -v >nul 2>&1
 if errorlevel 1 (
  echo PHP 8.3 以上が見つかりません。README.md の「Windowsで試す」を参照してください。

@@ -1,8 +1,6 @@
 <?php
 declare(strict_types=1);
 date_default_timezone_set("Asia/Tokyo");
-const PER_PAGE = 40;
-const OPEN_STATES = ["仮登録", "対応中", "保留"];
 const IDLE_LIMIT = 1800;
 function dataDir(): string
 {
@@ -34,193 +32,10 @@ function dbOpen(bool $create = false): PDO
     $db->exec(
         "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY",
     );
-    if (!$create && (int)$db->query("PRAGMA user_version")->fetchColumn() !== 2) {
-        fail("旧版のデータです。共有範囲を確認して移行してください。", 503);
+    if (!$create && (int)$db->query("PRAGMA user_version")->fetchColumn() !== 3) {
+        fail("旧版のデータです。別の空フォルダーで新規設定してください。", 503);
     }
     return $db;
-}
-function verifyDatabase(PDO $db, bool $full = false): bool
-{
-    $schema = [
-        "catalog" => [["id", "version"], ["id"], [], []],
-        "departments" => [["id", "name"], ["id"], [["name"]], []],
-        "parties" => [["id", "name"], ["id"], [["name"]], []],
-        "members" => [["id", "name", "party", "version"], ["id"], [], [[["party"], "parties", ["id"]]]],
-        "terms" => [["id", "name", "due", "version"], ["id"], [["name"]], []],
-        "checks" => [
-            ["term", "dept", "value", "at", "by", "version"],
-            ["term", "dept"],
-            [["term", "dept"]],
-            [[["term"], "terms", ["id"]], [["dept"], "departments", ["id"]]],
-        ],
-        "meetings" => [
-            ["id", "term", "name", "held"],
-            ["id"],
-            [["term", "name", "held"]],
-            [[["term"], "terms", ["id"]]],
-        ],
-        "settings" => [["id", "cutoff", "version"], ["id"], [], []],
-        "cases" => [
-            [
-                "id",
-                "version",
-                "dept",
-                "owner",
-                "dest",
-                "status",
-                "nd",
-                "last",
-                "checked",
-                "stamp",
-                "near",
-                "late_at",
-                "waiting",
-                "arrived",
-                "draft",
-                "public_text",
-                "private_text",
-                "body",
-            ],
-            ["id"],
-            [],
-            [
-                [["dept"], "departments", ["id"]],
-                [["dest"], "departments", ["id"]],
-            ],
-        ],
-        "statements" => [["id", "original"], ["id"], [], []],
-        "links" => [
-            ["cid", "sid", "seq", "meet", "member", "party", "verified", "words"],
-            ["cid", "sid"],
-            [["cid", "sid"]],
-            [
-                [["cid"], "cases", ["id"]],
-                [["sid"], "statements", ["id"]],
-                [["meet"], "meetings", ["id"]],
-                [["member"], "members", ["id"]],
-                [["party"], "parties", ["id"]],
-            ],
-        ],
-        "requests" => [
-            ["cid", "seq", "dept", "sender", "person", "state", "due", "words"],
-            ["cid", "seq"],
-            [["cid", "seq"]],
-            [
-                [["cid"], "cases", ["id"]],
-                [["dept"], "departments", ["id"]],
-                [["sender"], "departments", ["id"]],
-            ],
-        ],
-        "deadlines" => [["cid", "due"], [], [], [[["cid"], "cases", ["id"]]]],
-        "history" => [
-            [
-                "id",
-                "cid",
-                "version",
-                "at",
-                "performed",
-                "department",
-                "author",
-                "title",
-                "description",
-                "changed",
-                "snapshot",
-            ],
-            ["id"],
-            [["cid", "version"]],
-            [[["cid"], "cases", ["id"]]],
-        ],
-        "handled" => [["token", "action", "cid", "at"], ["token"], [["token"]], []],
-        "audit" => [["id", "at", "action", "target", "ok"], ["id"], [], []],
-    ];
-    try {
-        if (
-            $db->query($full ? "PRAGMA integrity_check" : "PRAGMA quick_check")->fetchColumn() !== "ok" ||
-            $db->query("PRAGMA foreign_key_check")->fetch() !== false ||
-            (int) $db->query("PRAGMA user_version")->fetchColumn() !== 2
-        ) {
-            return false;
-        }
-        $tables = $db
-            ->query("SELECT name FROM sqlite_master WHERE type='table'")
-            ->fetchAll(PDO::FETCH_COLUMN);
-        $tablePks = [];
-        foreach ($schema as $table => [$requiredCols, $requiredPk, $requiredUniques]) {
-            if (!in_array($table, $tables, true)) {
-                return false;
-            }
-            $info = $db->query('PRAGMA table_info("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC);
-            $cols = array_column($info, "name");
-            if (array_diff($requiredCols, $cols)) {
-                return false;
-            }
-            $pks = [];
-            foreach ($info as $c) {
-                if ((int) $c["pk"] > 0) {
-                    $pks[(int) $c["pk"]] = $c["name"];
-                }
-            }
-            ksort($pks);
-            $pkCols = array_values($pks);
-            if ($pkCols !== $requiredPk) {
-                return false;
-            }
-            $tablePks[$table] = $pkCols;
-            if ($requiredUniques) {
-                $uniques = [];
-                foreach ($db->query('PRAGMA index_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC) as $idx) {
-                    if ((int) $idx["unique"] === 1 && (int) $idx["partial"] === 0) {
-                        $idxCols = $db
-                            ->query('PRAGMA index_info("' . $idx["name"] . '")')
-                            ->fetchAll(PDO::FETCH_ASSOC);
-                        usort($idxCols, fn($a, $b) => (int) $a["seqno"] <=> (int) $b["seqno"]);
-                        $uniques[] = array_column($idxCols, "name");
-                    }
-                }
-                foreach ($requiredUniques as $uq) {
-                    if (!in_array($uq, $uniques, true)) {
-                        return false;
-                    }
-                }
-            }
-        }
-        foreach ($schema as $table => [, , , $requiredFks]) {
-            $grouped = [];
-            foreach (
-                $db->query('PRAGMA foreign_key_list("' . $table . '")')->fetchAll(PDO::FETCH_ASSOC)
-                as $fk
-            ) {
-                $grouped[(int) $fk["id"]][] = $fk;
-            }
-            $actualFks = [];
-            foreach ($grouped as $rows) {
-                usort($rows, fn($a, $b) => (int) $a["seq"] <=> (int) $b["seq"]);
-                $targetTable = $rows[0]["table"];
-                $fromCols = [];
-                $toCols = [];
-                foreach ($rows as $seq => $r) {
-                    $fromCols[] = $r["from"];
-                    $toCols[] = $r["to"] ?? ($tablePks[$targetTable][$seq] ?? null);
-                }
-                $actualFks[] = [$fromCols, $targetTable, $toCols];
-            }
-            if (count($actualFks) !== count($requiredFks)) {
-                return false;
-            }
-            foreach ($requiredFks as $reqFk) {
-                if (!in_array($reqFk, $actualFks, true)) {
-                    return false;
-                }
-            }
-        }
-        return (int) $db->query("SELECT count(*) FROM catalog WHERE id=1")->fetchColumn() === 1 &&
-            (int) $db->query("SELECT count(*) FROM settings WHERE id=1")->fetchColumn() === 1 &&
-            (int) $db->query("SELECT count(*) FROM parties WHERE id IN (0,1)")->fetchColumn() === 2 &&
-            (int) $db->query("SELECT count(*) FROM departments WHERE id=0")->fetchColumn() === 1 &&
-            (int) $db->query("SELECT count(*) FROM members WHERE id=0")->fetchColumn() === 1;
-    } catch (Throwable) {
-        return false;
-    }
 }
 function sql(string $query, array $args = []): PDOStatement
 {
@@ -281,10 +96,6 @@ function stamp(): string
 function today(): string
 {
     return date("Y-m-d");
-}
-function plus(int $n): string
-{
-    return date("Y-m-d", strtotime("$n days"));
 }
 class Problem extends RuntimeException {}
 function fail(string $msg, int $code = 422): never
@@ -358,12 +169,6 @@ function ver(array $p, int $actual): void
 {
     must(idOf($p, "version") === $actual, "ほかの職員が変更しました。再読込してからやり直してください。", 409);
 }
-function dept(int $id): string
-{
-    $d = val("SELECT name FROM departments WHERE id=?", [$id]);
-    valid((bool) $d, "対象課を選択してください。");
-    return $d;
-}
 function audit(string $action, string|int $target = "", bool $ok = true): void
 {
     sql("INSERT INTO audit(at,action,target,ok) VALUES(?,?,?,?)", [
@@ -372,4 +177,16 @@ function audit(string $action, string|int $target = "", bool $ok = true): void
         (string) $target,
         (int) $ok,
     ]);
+}
+
+function verifyDatabase(PDO $db, bool $full = false): bool
+{
+    $reference = new PDO("sqlite::memory:");
+    $reference->exec(file_get_contents(__DIR__ . "/schema.sql"));
+    $query = "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
+    return (int)$db->query("PRAGMA user_version")->fetchColumn() === 3
+        && $db->query($query)->fetchAll(PDO::FETCH_NUM) === $reference->query($query)->fetchAll(PDO::FETCH_NUM)
+        && $db->query("SELECT version FROM catalog WHERE id=1")->fetchColumn() !== false
+        && !$db->query("PRAGMA foreign_key_check")->fetch()
+        && $db->query($full ? "PRAGMA integrity_check" : "PRAGMA quick_check")->fetchColumn() === "ok";
 }

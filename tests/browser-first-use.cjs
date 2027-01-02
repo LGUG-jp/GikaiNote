@@ -1,136 +1,129 @@
-// 空の台帳から実際の画面で登録する。PHP・Playwright・Chromium は開発環境のものを使う。
 const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
-const { join } = require('node:path');
-const { createServer } = require('node:net');
-const { setTimeout: sleep } = require('node:timers/promises');
 const assert = require('node:assert/strict');
-
-const root = join(__dirname, '..'), data = mkdtempSync(join(tmpdir(), 'gikai-first-'));
-const env = { ...process.env, GIKAI_DATA: data }, php = env.PHP || 'php';
-const desktop = { width: 1366, height: 640 }, mobile = { width: 390, height: 844 };
-const button = (scope, name) => scope.getByRole('button', { name, exact: true });
-const dialog = (page) => page.getByRole('dialog');
-const errors = [];
-let server, browser;
-
-async function start() {
-  const listener = createServer();
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  const host = '127.0.0.1:' + listener.address().port;
-  await new Promise((resolve) => listener.close(resolve));
-  execFileSync(php, ['bin/setup.php'], { cwd: root, env, encoding: 'utf8' })
-  server = spawn(php, ['-S', host, '-t', 'public'], { cwd: root, env, stdio: 'ignore' });
-  for (let i = 0; i < 50; i++) {
-    try {
-      await fetch('http://' + host);
-      return { base: 'http://' + host };
-    } catch {
-      await sleep(80);
-    }
-  }
-  throw Error('PHPの起動に失敗しました。');
-}
-
-async function test(){
-  const {base}=await start();
-  browser=await chromium.launch({executablePath:env.CHROMIUM||undefined,args:['--no-sandbox']});
-  const open=async viewport=>{
-    const page=await browser.newPage({viewport,locale:'ja-JP'});
-    page.on('pageerror',e=>{errors.push(e.message);console.error(e)});
-    page.setDefaultTimeout(3000);
-    await page.goto(base);
-    await page.locator('.metric').first().waitFor();
-    assert.equal(await page.locator('.metric:visible').count(),4);
-    return page;
+module.exports = async (url) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
+  const p = await browser.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => {
+    errors.push(e);
+    console.error(e.message);
+  });
+  p.setDefaultTimeout(3500);
+  const click = (a) =>
+    p
+      .locator('[data-a="' + a + '"]:visible')
+      .first()
+      .click();
+  const count = (n) =>
+    p
+      .locator('#needed')
+      .filter({ hasText: n + '件' })
+      .waitFor();
+  const submit = async (f) => {
+    await p.click(f + ' button.primary');
+    await p.waitForSelector('body:not(.busy)');
   };
-  const p=await open(desktop);
-  const field=name=>p.locator('#dialog [name='+name+']');
-  const click=name=>button(dialog(p),name).click();
   try {
-    await p.locator('.case-start [data-act=add]').click();
-    await field('title').fill('図書館の開館時間');
-    await click('会議を追加');
-    await field('name').fill('一般質問');
-    await field('termName').fill('12月定例会');
-    await click('保存する');
-    await field('title').waitFor();
-    assert.equal(await field('title').inputValue(),'図書館の開館時間');
-    await dialog(p).locator('summary').click();
-    await click('課を追加');
-    await field('name').fill('教育課');
-    await click('保存する');
-    await field('owner').fill('田中');
-    await click('仮登録する');
-    await p.locator('.draft-guide').waitFor();
-    await p.locator('.draft-guide [data-act=voice]').click();
-    await field('q').fill('延長を検討できますか');
-    await click('議員を追加');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
-    assert.equal(await field('name').inputValue(),'');
-    await field('name').fill('中村');
-    await click('保存する');
-    await field('q').waitFor();
-    assert.equal(await field('q').inputValue(),'延長を検討できますか');
-    assert.equal(await field('m').inputValue(),'1');
-    await dialog(p).locator('[type=submit]').click();
-    await p.waitForFunction(()=>current().events[0].m===1);
-    await p.locator('[data-act=star]').first().click();
-    await p.waitForFunction(()=>board.items[0]?.star);
-    const q=await open(mobile);
-    await q.locator('.caserow').first().click();
-    await q.locator('.draft-guide').waitFor();
-    assert.equal(await q.evaluate(()=>current().star),false);
-    await p.locator('.detailfoot [data-act=update]').click();
-    await field('type').selectOption('共有メモのみ');
-    await field('memo').fill('未保存の入力');
-    await q.locator('.detailfoot [data-act=update]').click();
-    await q.locator('[name=type]').selectOption('共有メモのみ');
-    await q.locator('[name=memo]').fill('変更確認');
-    await q.locator('dialog [type=submit]').click();
-    await q.getByText('変更確認',{exact:true}).waitFor();
-    await dialog(p).locator('[type=submit]').click();
-    await p.locator('#err a').waitFor();
-    assert.equal(await field('memo').inputValue(),'未保存の入力');
-    await p.reload();
-    await p.getByText('変更確認',{exact:true}).waitFor();
-    for(const key of ['requests','members','audit','saved','cases','home']){
-      await p.locator('#sidebar .nav[data-v="'+key+'"]').first().click();
-      await p.locator('.nav.active[data-v="'+key+'"]').waitFor();
+    await p.goto(url);
+    await count(1);
+    for (const dept of ['教育課', '協力1課', '協力2課', '協力3課']) {
+      await p.selectOption('[data-filter=dept]', { label: dept });
+      assert.equal(await p.locator('tbody [data-case]').count(), dept === '協力3課' ? 0 : 1);
     }
-    await p.locator('#header [data-act=settings]').click();
-    await click('議員を追加');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
-    assert.equal(await field('name').inputValue(),'');
-    await click('保存する');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を追加');
-    assert.equal(await field('name').evaluate(el=>el.validity.valueMissing),true);
-    await field('name').fill('佐藤');
-    await click('保存する');
-    await button(dialog(p),'佐藤').waitFor();
-    await click('佐藤');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'議員を変更');
-    assert.equal(await field('name').inputValue(),'佐藤');
-    await click('キャンセル');
-    await p.locator('#header [data-act=settings]').click();
-    await click('会派を追加');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'会派を追加');
-    assert.equal(await field('name').inputValue(),'');
-    await click('保存する');
-    assert.equal(await p.locator('#dialogTitle').textContent(),'会派を追加');
-    assert.equal(await field('name').evaluate(el=>el.validity.valueMissing),true);
-    await field('name').fill('新政会');
-    await click('保存する');
-    await button(dialog(p),'新政会').waitFor();
-    assert.deepEqual(errors,[]);
-    console.log('desktop and mobile OK');
-  } catch(e) {
-    for(const page of browser.contexts().flatMap(c=>c.pages())) console.log((await page.locator('body').innerText()).slice(-400));
+    await p.selectOption('[data-filter=dept]', { label: '協力1課' });
+    await click('needed');
+    await p.click('[data-col=created]');
+    await click('cards');
+    assert.equal(await p.inputValue('.order'), 'created');
+    await click('detail');
+    assert.match(await p.innerText('.subnames'), /協力1課、協力2課/);
+    await click('close');
+    await click('progress');
+    await p.fill('dialog [name=note]', '現地確認');
+    await submit('dialog [data-f=log]');
+    await count(0);
+    await p.reload();
+    await p.waitForSelector('.card');
+    await click('list');
+    await click('detail');
+    await click('flag');
+    await count(1);
+    const other = await browser.newPage();
+    await other.goto(url);
+    await other.click('[data-a=line]', { timeout: 4000 });
+    await other.fill('.inline input[name=note]', '別の部署');
+    await click('line');
+    await p.fill('.inline [name=note]', '報告済み');
+    await submit('.inline');
+    await count(0);
+    await other.click('.inline button.primary');
+    await other.waitForSelector('.error', { timeout: 4000 });
+    assert.equal(await other.inputValue('.inline input[name=note]'), '別の部署');
+    await other.reload();
+    await other.waitForSelector('#needed');
+    assert.match(await other.innerText('#needed'), /0件/);
+    await click('settings');
+    for (const [i, name] of [
+      [1, '道路課'],
+      [2, '佐藤 次郎'],
+    ]) {
+      await p.click('[data-a=setting][data-id="' + i + '"]');
+      await p.fill('form [name=name]', name);
+      if (i === 2) assert.equal(await p.inputValue('[name=abbr]'), '佐藤');
+      await submit('[data-f=master]');
+      await p.locator('.record').filter({ hasText: name }).waitFor();
+    }
+    await click('close');
+    await click('add');
+    await p.fill('dialog [name=title]', '公園');
+    await click('newMeet');
+    await p.fill('#ask [name=name]', '臨時会');
+    await submit('#ask form');
+    assert.equal(await p.inputValue('dialog [name=title]'), '公園');
+    assert.equal(await p.innerText('dialog [name=meet] option:checked'), '臨時会');
+    await p.selectOption('dialog [name=dept]', { label: '道路課' });
+    await p.click('.subs summary');
+    const subs = p.locator('[name=subs]:enabled');
+    for (let i = 1; i <= 10; i++) await subs.nth(i - 1).check();
+    assert.equal(await p.locator('[name=subs]:enabled:not(:checked)').count(), 0);
+    await p.check('[name=needed]');
+    await submit('[data-f=save]');
+    await count(1);
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '公園' }).click();
+    await p.fill('.detail textarea', '協議しました');
+    await submit('.detail form');
+    await count(0);
+    await click('close');
+    await p.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await click('cards');
+    await p.fill('.quick [name=title]', '担当未定の案件');
+    await submit('.quick form');
+    await p.locator('.card').filter({ hasText: '担当未定の案件' }).waitFor();
+    await p.reload();
+    await p.waitForSelector('.card');
+    assert.equal(await p.locator('.card').count(), 3);
+    await click('list');
+    await p.click('[data-col=created]');
+    assert.deepEqual(await p.locator('tbody .bare').allTextContents(), ['通学路', '公園', '担当未定の案件']);
+    await p.click('[data-col=created]');
+    assert.equal(await p.locator('tbody .bare').first().innerText(), '担当未定の案件');
+    await p.fill('.find input', '公園');
+    assert.equal(await p.locator('tbody tr').count(), 1);
+    await click('detail');
+    await click('delete');
+    await click('deleteYes');
+    await p.click('[data-a=tab][data-id="2"]');
+    await click('restore');
+    await p.click('[data-a=tab][data-id="0"]');
+    await p.waitForSelector('tbody [data-case]');
+    assert.deepEqual(errors, []);
+    console.log('Chromium OK');
+  } catch (e) {
+    console.error((await p.innerText('body')).slice(-600));
     throw e;
+  } finally {
+    await browser.close();
   }
-}
-test().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
-  await browser?.close(); server?.kill(); rmSync(data,{recursive:true,force:true});
-});
+};
