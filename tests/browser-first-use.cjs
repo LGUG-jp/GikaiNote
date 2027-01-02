@@ -220,7 +220,7 @@ module.exports = async (url) => {
     await click('flag');
     await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路' }).click();
     await p.fill('.detail form[data-f=memo] [name=memo]', '共有フォルダ 2027/通学路');
-    await p.click('.detail form[data-f=memo] button');
+    await p.click('.detail form[data-f=memo] button.soft');
     await p.locator('.detail p[role=status]').filter({ hasText: 'メモを保存しました' }).waitFor();
     await click('close');
     await p.reload();
@@ -263,7 +263,7 @@ module.exports = async (url) => {
       return route.continue();
     });
     await p.fill('.detail form[data-f=memo] [name=memo]', '応答待ち確認メモ');
-    await p.click('.detail form[data-f=memo] button');
+    await p.click('.detail form[data-f=memo] button.soft');
     await p.waitForSelector('.detail form[data-f=memo] [name=memo][readonly]');
     await p.locator('.detail form[data-f=memo] [name=memo]').pressSequentially('・追記');
     assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '応答待ち確認メモ');
@@ -272,6 +272,32 @@ module.exports = async (url) => {
     await p.waitForSelector('.detail form[data-f=memo] [name=memo]:not([readonly])');
     assert.equal(await p.inputValue('.detail form[data-f=memo] [name=memo]'), '応答待ち確認メモ');
     await p.unroute('**/api.php');
+    await click('close');
+
+    // 回帰8: メモ注記なし・長文メモの「さらに表示／折りたたむ」・欄内スクロールなし・クリックで即編集
+    await p.locator('tbody [data-a=detail]').filter({ hasText: '通学路（改）' }).click();
+    assert.ok(!(await p.innerText('.detail .memoBox')).includes('進捗・対応の経過とは別に常時表示されます'));
+    const longMemo = Array.from({ length: 20 }, (_, i) => `折衝記録の補足メモ行${i + 1}：資料共有と確認事項`).join('\n');
+    await p.fill('.detail form[data-f=memo] [name=memo]', longMemo);
+    await p.click('.detail form[data-f=memo] button.soft');
+    await p.locator('.detail p[role=status]').filter({ hasText: 'メモを保存しました' }).waitFor();
+    const toggle = p.locator('.detail .memoToggle');
+    await toggle.waitFor({ state: 'visible' });
+    assert.equal(await toggle.innerText(), 'さらに表示');
+    const collapsedH = await p.locator('.detail form[data-f=memo] [name=memo]').evaluate((el) => el.clientHeight);
+    assert.ok(collapsedH <= 182);
+    await toggle.click();
+    assert.equal(await toggle.innerText(), '折りたたむ');
+    const expanded = await p.locator('.detail form[data-f=memo] [name=memo]').evaluate((el) => ({
+      client: el.clientHeight,
+      scroll: el.scrollHeight,
+    }));
+    assert.ok(expanded.client > collapsedH);
+    assert.ok(expanded.client >= expanded.scroll);
+    await toggle.click();
+    assert.equal(await toggle.innerText(), 'さらに表示');
+    await p.locator('.detail form[data-f=memo] [name=memo]').click();
+    assert.equal(await toggle.innerText(), '折りたたむ');
     await click('close');
 
     await p.setViewportSize({ width: 390, height: 844 });

@@ -127,7 +127,7 @@ function txt(array $p, string $key, bool $required = true, int $max = 160): stri
 }
 function note(array $p, string $k, bool $r = true): string
 {
-    return txt($p, $k, $r, 1600);
+    return txt($p, $k, $r, 10000);
 }
 function num(mixed $x): int
 {

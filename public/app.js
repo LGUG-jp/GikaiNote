@@ -293,7 +293,7 @@ function recent(a) {
 function compose(x, line = false) {
   const draft = drafts[x.id] || {},
     v = esc(draft.note || '');
-  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<textarea name="note" rows="1" class="grow" aria-label="進捗・対応" placeholder="進捗・対応を入力">${v}</textarea>` : `<label>進捗・対応を記録<textarea name="note" rows="2" placeholder="折衝・電話・進捗など、対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
+  return `<form class="${line ? 'inline row' : 'stack composer'}" data-f="log" data-id="${x.id}">${line ? `<textarea name="note" rows="1" maxlength="10000" class="grow" aria-label="進捗・対応" placeholder="進捗・対応を入力">${v}</textarea>` : `<label>進捗・対応を記録<textarea name="note" rows="2" maxlength="10000" placeholder="折衝・電話・進捗など、対応したことや次にすることを入力">${v}</textarea></label><div class="row apart wrap">`}<label>次回確認日 <input type="date" name="due" value="${draft.due ?? x.due}"></label><button class="primary">記録する</button>${line ? btn('line', '閉じる', '', 'sm', x.id) : '</div>'}<div role="alert" class="hint"></div></form>`;
 }
 
 function col(k, t, width) {
@@ -459,7 +459,7 @@ function showDetail(id, fresh = false) {
  <div class="subnames">メイン担当課　${esc(nameOf('dept', x.dept))}${x.subs.length ? '<br>サブ担当課　' + x.subs.map((i) => esc(nameOf('dept', i))).join('、') : ''}</div>
  ${status(x) ? '' : btn('flag', x.needed ? '進捗要記入を解除' : '進捗要記入に追加', x.needed ? 'check' : 'plus', 'sm ' + (x.needed ? 'need' : 'soft'), id)}
  <details open><summary>質問・答弁</summary><p><b class="green">質問　</b>${esc(x.ask || '未記入')}</p><p><b class="green">答弁　</b>${esc(x.reply || '未記入')}</p></details>
- ${x.del ? `<section class="memoBox"><h3>メモ</h3><p class="memoRead">${esc(x.memo || '未記入')}</p></section>` : `<form class="stack memoBox" data-f="memo" data-id="${x.id}"><label>メモ<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc(memoDrafts[x.id] ?? x.memo ?? '')}</textarea></label><div class="row apart wrap"><small class="sub">進捗・対応の経過とは別に常時表示されます。</small><button class="sm soft">メモを保存</button></div><div role="alert" class="hint"></div></form>`}
+ ${x.del ? `<section class="memoBox"><h3>メモ</h3><p class="memoRead">${esc(x.memo || '未記入')}</p><button type="button" class="link memoToggle" hidden>さらに表示</button></section>` : `<form class="stack memoBox" data-f="memo" data-id="${x.id}"><label>メモ<textarea name="memo" rows="2" maxlength="10000" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc(memoDrafts[x.id] ?? x.memo ?? '')}</textarea></label><div class="row apart wrap"><button type="button" class="link memoToggle" hidden>さらに表示</button><button class="sm soft">メモを保存</button></div><div role="alert" class="hint"></div></form>`}
  ${!status(x) ? compose(x) : ''}
  <h3>これまでの経過</h3><div class="timeline">${[...x.logs]
    .reverse()
@@ -470,6 +470,44 @@ function showDetail(id, fresh = false) {
   const b = $('.rail .active');
   if (b) $('.rail').scrollTop = b.offsetTop - 110;
   $('.detail').scrollTop = 0;
+  initMemoBox();
+}
+const MEMO_LIMIT = 180;
+function syncMemoBox(expanded) {
+  const box = dlg.querySelector('.memoBox');
+  if (!box) return;
+  const toggle = box.querySelector('.memoToggle');
+  const field = box.querySelector('textarea[name=memo]') || box.querySelector('.memoRead');
+  if (!field || !toggle) return;
+  if (expanded !== undefined) box.dataset.expanded = expanded ? '1' : '';
+  const isExpanded = box.dataset.expanded === '1';
+  field.style.height = 'auto';
+  const full = field.scrollHeight;
+  const overflow = full > MEMO_LIMIT;
+  toggle.hidden = !overflow;
+  if (overflow && !isExpanded) {
+    field.style.height = MEMO_LIMIT + 'px';
+    toggle.textContent = 'さらに表示';
+    toggle.setAttribute('aria-expanded', 'false');
+  } else {
+    if (field.tagName === 'TEXTAREA') field.style.height = Math.max(62, full + (field.offsetHeight - field.clientHeight)) + 'px';
+    toggle.textContent = '折りたたむ';
+    toggle.setAttribute('aria-expanded', 'true');
+  }
+}
+function initMemoBox() {
+  const box = dlg.querySelector('.memoBox');
+  if (!box) return;
+  const toggle = box.querySelector('.memoToggle');
+  const field = box.querySelector('textarea[name=memo]');
+  if (toggle) toggle.onclick = () => syncMemoBox(box.dataset.expanded !== '1');
+  if (field) {
+    field.onfocus = () => {
+      if (box.dataset.expanded !== '1') syncMemoBox(true);
+    };
+    field.addEventListener('input', () => syncMemoBox(true));
+  }
+  syncMemoBox(false);
 }
 
 function subPicker(v) {
@@ -502,8 +540,8 @@ function edit(x) {
  <div class="pair"><label>議員名${select('who', v.who, '未設定')}</label><label>メイン担当課${select('dept', v.dept, '未設定')}</label></div>
  ${subPicker(v)}
  <label class="requirement"><input type="checkbox" name="needed" ${v.needed ? 'checked' : ''}>進捗要記入</label><label>次回確認日<input type="date" name="due" value="${v.due || ''}"></label>
- <details ${x ? 'open' : ''}><summary>質問・答弁（任意）</summary><label>質問<textarea name="ask" rows="2">${esc(v.ask)}</textarea></label><label>答弁<textarea name="reply" rows="2">${esc(v.reply)}</textarea></label></details>
- <label>メモ（任意）<textarea name="memo" rows="2" maxlength="1600" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc((x ? memoDrafts[x.id] : undefined) ?? v.memo ?? '')}</textarea></label><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
+ <details ${x ? 'open' : ''}><summary>質問・答弁（任意）</summary><label>質問<textarea name="ask" rows="2" maxlength="10000">${esc(v.ask)}</textarea></label><label>答弁<textarea name="reply" rows="2" maxlength="10000">${esc(v.reply)}</textarea></label></details>
+ <label>メモ（任意）<textarea name="memo" rows="2" maxlength="10000" placeholder="資料の保存場所や共有しておきたい補足など（全庁共有できる範囲で記入）">${esc((x ? memoDrafts[x.id] : undefined) ?? v.memo ?? '')}</textarea></label><div class="hint" role="alert"></div><div class="savebar">${x ? btn('pick', '戻る', '', 'plain', x.id) : ''}<button class="primary">${x ? '変更を保存' : '登録する'}</button></div></form>`);
   bindSubs();
   dlg.querySelector('input').focus();
 }

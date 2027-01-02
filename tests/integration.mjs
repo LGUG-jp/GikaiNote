@@ -114,6 +114,10 @@ try {
   assert.equal(r.needed, true);
   await a('memo', { catalog, id: beforeMemo.id, version: beforeMemo.version, memo: '競合メモ' }, 409);
   await a('memo', { catalog, id: r.id, version: r.version, memo: r.memo }, 422);
+  await a('memo', { catalog, id: r.id, version: r.version, memo: 'あ'.repeat(10001) }, 422);
+  await update('memo', { memo: 'あ'.repeat(10000) });
+  assert.equal(r.memo.length, 10000);
+  await update('memo', { memo: '共有資料:\\server\\doc' });
   await update('log', { note: '確認中', due: r.due });
   assert.equal(r.needed, false);
   assert.equal(r.done, '');

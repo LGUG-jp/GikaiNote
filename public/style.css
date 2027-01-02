@@ -2109,9 +2109,15 @@ body.busy button {
 .memoBox textarea {
   min-height: 62px;
   background: #fff;
+  overflow: hidden;
+  resize: none;
 }
 .memoBox .memoRead {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  overflow: hidden;
+}
+.memoBox button.soft {
+  margin-left: auto;
 }
